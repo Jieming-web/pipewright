@@ -1,6 +1,6 @@
 # 014：引擎用 pi-coding-agent，非 agent 的模型调用用 pi-ai
 
-- **状态**：已确认
+- **状态**：已被 018 取代（引擎改接 pi-agent-core；"非 agent 的模型调用用 pi-ai"保持不变）
 - **日期**：2026-11-09
 - **相关**：001 ／ design.md 第 2 节 ／ tasks.md T1、T6
 
