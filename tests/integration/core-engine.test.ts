@@ -299,6 +299,34 @@ describe.sequential("CoreEngine 运行结束时结束 bash 留下的进程组", 
     }
   }, 10_000);
 
+  // 作者 2026-11-29："EPERM 维持现状，加个小测试"：macOS 对成员都是僵尸的组返回 EPERM，视为已结束
+  it("某个进程组结束时得到 EPERM：不算清理失败，run.settled，其余组仍被结束", async () => {
+    const cmd = (n: number) => `sleep 30 & echo $! > bg${n}.pid; echo $$ > pg${n}`;
+    const s = await serve([
+      { kind: "toolCall", name: "bash", args: { command: cmd(1) }, id: "call_1" },
+      { kind: "toolCall", name: "bash", args: { command: cmd(2) }, id: "call_2" },
+      { kind: "text", chunks: ["done"] },
+    ]);
+    writeModels(s.baseUrl);
+    const pg = (n: number) => Number(readFileSync(p(`work/pg${n}`), "utf8"));
+    const pid = (n: number) => Number(readFileSync(p(`work/bg${n}.pid`), "utf8"));
+    const kill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation((target, sig) => {
+      if (sig === "SIGKILL" && target === -pg(1)) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      return kill(target, sig);
+    });
+    const { engine, events } = makeEngine();
+    try {
+      await engine.run(task());
+      expect(checkStream(events).at(-1)).toBe("run.settled");
+      expect(JSON.stringify(events)).not.toContain("cleanup failed");
+      expect(engine.disposed).toBe(true);
+      await vi.waitFor(() => expect(gone(pid(2))).toBe(true), { timeout: 2000 });
+    } finally {
+      kill(-pg(1), "SIGKILL");
+    }
+  }, 10_000);
+
   // 返修 2 小问题 2：等 agent 停下超过清理时限，进程组也已结束
   it("等 agent 停下超过 5 秒清理时限：run.failed 带超时原因，进程组仍被结束", async () => {
     const s = await serve([{ kind: "toolCall", name: "bash", args: { command: BG }, id: "call_1" }, { kind: "text", chunks: ["done"] }]);
