@@ -44,9 +44,9 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 | 24 | bash 的环境变量 | 继承父进程环境，但去掉名字匹配 `/KEY\|TOKEN\|SECRET\|PASSWORD\|CREDENTIAL/i` 的变量；不用白名单（SWE-bench 容器靠 PATH 与 conda 变量跑测试，白名单会把测试弄坏）。**已定**（作者 2026-11-29："T24-2 的几项都按你的建议"） | T24-2 |
 | 25 | bash 默认超时 | 默认 300 秒、上限 1200 秒（pi 没有默认超时；120 秒会截断 django 等的测试）；登记为待验证的偏离。**已定**（作者 2026-11-29："T24-2 的几项都按你的建议"） | T24-2 |
 | 12 | bash 截断后的全文输出 | 不保存，提示用 `head`/`grep` 重跑（存在仓库里会混进评测提取的 patch）。**已定**（作者 2026-11-29："T24-2 的几项都按你的建议"） | T24-2 |
-| 6 | 运行结束时还有未送出的插话 | 报"未送达"，不自动 `continue()` | T24-3 |
-| 7 | 空闲时收到插话 | 拒绝，回 `not_running` | T24-3 |
-| 8 | 插话模式 | `"all"` | T24-3 |
+| 6 | 运行结束时还有未送出的插话 | 报"未送达"，不自动 `continue()`。**已定**（作者 2026-11-29："按建议（#6 报告未送达不续跑；#7 空闲拒绝回 not_running；#8 用 "all"）"） | T24-3 |
+| 7 | 空闲时收到插话 | 拒绝，回 `not_running`。**已定**（作者 2026-11-29："按建议（#6 报告未送达不续跑；#7 空闲拒绝回 not_running；#8 用 "all"）"）；补充："网页对 not_running 和 run_finished 都提示"作为新任务发送"，不当报错显示（T26 实现，现在记入账本）。" | T24-3 |
+| 8 | 插话模式 | `"all"`。**已定**（作者 2026-11-29："按建议（#6 报告未送达不续跑；#7 空闲拒绝回 not_running；#8 用 "all"）"）；补充："一次送出多条时，每条作为独立用户消息、按发送顺序进入上下文，不拼接；加一个测试断言顺序与条数。" | T24-3 |
 | 15 | spike 范围 | spike 只证明 core 行为；经协议的端到端在 T24-3 | 审本计划时 |
 | 18 | 工具名 | `read` / `edit` / `write` / `bash` / `search` | 审本计划时 |
 | 19 | MCP 适配是否保留（退路测试已由 020 删除） | 先保留，关卡 G 后按证据定；砍要改 T24 验收 6 | 关卡 G |
@@ -142,7 +142,7 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 - 送达记账（steer-state-machine.md 3.3，约 15 行）：runner 自己维护 running 标志（不用 `isStreaming`）；订阅 `message_end`，按对象引用认出 steer 消息，之后某条助手回复正常结束即记为已送达；`await prompt()` 返回时把仍在队列的记"未送达"、已写入记录但未获回应的单列一类，然后 `clearSteeringQueue()`；终止事件之前发一条进度事件 `steer.undelivered{texts: string[], reason: "queued" | "no_response"}`（#6：不自动 `continue()`）。
 - `EngineClient.steer(text: string): void`。
 
-- [ ] **Step 1：写失败测试**：schema（`steer` 合法 / 空 text 非法；`steer.undelivered` 形状）；`core-steer-runner.test.ts`（真实 runner 子进程 + fake server，经 `EngineClient`）：工具执行中插话 → 下一个请求含它；idle 时插话 → `not_running`；在最后一轮模型回复期间插话（fake server 延迟第 2 轮响应）→ 终止前收到 `steer.undelivered` 且不出现在任何请求中；`core-context-files.test.ts`（`tests/fixtures/hostile-repo`：请求体系统提示词只含 `contextFiles` 的内容、不含仓库里的 `AGENTS.md`；`.pi/extensions/` 的标记文件没有生成；snapshot 哈希与传入内容一致、被篡改的分支 `AGENTS.md` 不出现）。
+- [ ] **Step 1：写失败测试**：schema（`steer` 合法 / 空 text 非法；`steer.undelivered` 形状）；`core-steer-runner.test.ts`（真实 runner 子进程 + fake server，经 `EngineClient`）：工具执行中插话 → 下一个请求含它；同一工具执行期间连发多条（如 3 条）→ 下一个请求里是同样条数的独立用户消息、顺序与发送顺序一致、不拼接（#8 作者补充）；idle 时插话 → `not_running`；在最后一轮模型回复期间插话（fake server 延迟第 2 轮响应）→ 终止前收到 `steer.undelivered` 且不出现在任何请求中；`core-context-files.test.ts`（`tests/fixtures/hostile-repo`：请求体系统提示词只含 `contextFiles` 的内容、不含仓库里的 `AGENTS.md`；`.pi/extensions/` 的标记文件没有生成；snapshot 哈希与传入内容一致、被篡改的分支 `AGENTS.md` 不出现）。
 - [ ] **Step 2：运行确认失败** → FAIL。
 - [ ] **Step 3：先改契约，再实现**。
 - [ ] **Step 4：写 `tests/T1-regression.md`**：逐条列 T1 第 1–11 条 → 对应测试文件与用例名；第 3、4 条（真实模型）标"人工，T24-10"；第 9 条（MCP）指向 T24-7。
