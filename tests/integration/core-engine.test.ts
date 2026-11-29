@@ -505,6 +505,21 @@ describe.sequential("CoreEngine 清理失败", () => {
     expect(engine.disposed).toBe(false);
   }, 10_000);
 
+  it("steer：run.started 之前回 not_running；送达报告给出之后（终止事件时与结束后）回 run_finished", async () => {
+    const s = await serve([{ kind: "text", chunks: ["ok"] }]);
+    writeModels(s.baseUrl);
+    const codes: string[] = [];
+    const { engine, events } = makeEngine({ onEvent: (e, en) => { if (e.type === "run.settled") codes.push(en.steer("STEER_CLEANUP")); } });
+    codes.push(engine.steer("STEER_BEFORE"));
+    const run = engine.run(task());
+    codes.push(engine.steer("STEER_STARTING")); // Agent 还没建好
+    await run;
+    codes.push(engine.steer("STEER_AFTER"));
+    expect(codes).toEqual(["not_running", "not_running", "run_finished", "run_finished"]);
+    expect(events.some((e) => e.type === "steer.undelivered")).toBe(false);
+    expect(JSON.stringify(s.requests)).not.toContain("STEER_");
+  }, 10_000);
+
   it("第二次 run 返回被拒绝的 promise，不同步抛错，也不影响第一次", async () => {
     const s = await serve([{ kind: "text", chunks: ["ok"] }]);
     writeModels(s.baseUrl);

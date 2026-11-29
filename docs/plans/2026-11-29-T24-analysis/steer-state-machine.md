@@ -9,6 +9,8 @@
 
 > **勘误（2026-11-29，追加；正文不改）**：1.2 状态图中 `Streaming --> Ending: stopReason=error|aborted` 一条画成直接进入 Ending，不准确。`L:148-158` 的硬退出路径在返回前仍会 `await config.finishTurn?.(...)`、发出 `turn_end` 和 `agent_end`，只是**不取队列**（取队列只在 `L:90`、`L:116`、`L:191`）。所以硬退出时落在 finishTurn 钩子或 turn_end 监听器里的插话同样留在队列、属于 V2，记账应报"未送达"。结论"硬退出不经过 D1"不变。由 T24-1 性质测试加入"模型出错"轮次后发现（提交 0afed49，反例已固定为用例）。
 
+> **修订（2026-11-29，T24-3，追加；正文不改）**：3.1 INV 与 3.3 的记账按作者的送达三分类改为**按请求**定义（作者 2026-11-29："送达定义统一为三类，每条插话恰好属于其一：已送达（出现在请求中且得到回应）、未送达-queued（从未进入请求）、未送达-no_response（进入请求但无回应）。"）。3.3 中按会话记录（`message_end`）区分的 `undelivered` / `in-transcript-unanswered` 作废，改为在流式函数边界按引用观察（实现 `packages/engine-runner/src/steer-ledger.ts`，规范 `contracts/engine.md` 2.5）。V5 仍是 `no_response`；只写入记录、却没有任何请求带着它的插话（runner 不用 prepareRequest/transformContext，实际不会出现）现在是 `queued`。
+
 ---
 
 ## 0. 机制总览（先看这个）

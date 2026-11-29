@@ -71,6 +71,9 @@ export type ConfirmResponse = z.infer<typeof ConfirmResponseSchema>;
 export const CancelSchema = z.object({ type: z.literal("cancel"), requestId: nes });
 export type Cancel = z.infer<typeof CancelSchema>;
 
+export const SteerSchema = z.object({ type: z.literal("steer"), requestId: nes, text: nes });
+export type Steer = z.infer<typeof SteerSchema>;
+
 // 载荷（无消息 type）
 export const ToolRequestSchema = z.object({ callId: nes, toolName: nes, input: json });
 export type ToolRequest = z.infer<typeof ToolRequestSchema>;
@@ -96,6 +99,7 @@ export const ProtocolErrorCodeSchema = z.enum([
   "invalid_message",
   "already_running",
   "run_finished",
+  "not_running",
   "not_implemented",
   "stale_response",
   "internal",
@@ -113,6 +117,7 @@ const clientSchemas = {
   intercept_decision: InterceptDecisionSchema,
   confirm_response: ConfirmResponseSchema,
   cancel: CancelSchema,
+  steer: SteerSchema,
 };
 const runnerSchemas = {
   accepted: AcceptedSchema,

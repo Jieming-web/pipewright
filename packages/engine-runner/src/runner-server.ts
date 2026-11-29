@@ -136,6 +136,13 @@ export async function startRunnerServer(opts: {
       case "cancel":
         if (state === "running") void finish(); // idle 时无操作；stopping/finished 时已在收尾
         return;
+      case "steer": {
+        // engine.md 2.5：运行中与取消清理中都交给引擎（它判断 run.started 之前 / 报告之后）；拒绝不关闭连接
+        const r = state === "idle" ? "not_running" : state === "finished" ? "run_finished" : engine.steer(m.text);
+        if (r === "not_running") error(m.requestId, r, "no task is running; send it as a new task");
+        else if (r === "run_finished") error(m.requestId, r, "the task has finished; send it as a new task");
+        return;
+      }
       default:
         if (!coordinator.respond(m).ok) error(m.requestId, "stale_response", "no pending request matches this response");
     }

@@ -20,7 +20,8 @@ export type ScriptedTurn =
       style?: "split" | "whole";
       chunkDelayMs?: number;
     }
-  | { kind: "error"; status: number; body?: unknown }
+  /** delayMs：收到请求后等这么久再回错误（T24-3 A1：让插话落在这次请求进行中） */
+  | { kind: "error"; status: number; body?: unknown; delayMs?: number }
   /** 不回应，直到客户端中止（记入 aborted）或服务关闭：确定地观察“取消前已发出的请求被中止” */
   | { kind: "hang" };
 
@@ -80,7 +81,10 @@ export async function startFakeOpenAIServer(turns: ScriptedTurn[], host = "127.0
           errors.push(msg);
           return sendJson(res, 500, { error: { message: msg } });
         }
-        if (turn.kind === "error") return sendJson(res, turn.status, turn.body ?? { error: { message: "scripted error" } });
+        if (turn.kind === "error") {
+          await sleep(turn.delayMs ?? 0, gone.signal);
+          return sendJson(res, turn.status, turn.body ?? { error: { message: "scripted error" } });
+        }
         if (turn.kind === "hang") {
           const index = requests.length - 1;
           await new Promise((done) => (gone.signal.aborted ? done(0) : gone.signal.addEventListener("abort", done, { once: true })));

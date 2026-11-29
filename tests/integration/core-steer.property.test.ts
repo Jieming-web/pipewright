@@ -2,44 +2,15 @@ import { Agent, type AgentMessage, type AgentTool } from "@earendil-works/pi-age
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
 import fc from "fast-check";
 import { expect, it } from "vitest";
+import { createSteerLedger } from "../../packages/engine-runner/src/steer-ledger.js";
 
-// T24-1 性质测试：真实 Agent（未修改）+ 测试内记账函数（steer-state-machine.md 3.3，作者推荐的 #6/#7 选择）。
-// 设计见同文第 4 节；所有时刻都在受控回调里同步触发，不用真实时间。
+// T24-1 性质测试：真实 Agent（未修改）+ runner 的送达记账（packages/engine-runner/src/steer-ledger.ts，T24-3 起测的是产品代码本身）。
+// 设计见 steer-state-machine.md 第 4 节；所有时刻都在受控回调里同步触发，不用真实时间。
+// T24-3 起按请求三分类（作者 2026-11-29："送达定义统一为三类，每条插话恰好属于其一"）：
+// delivered＝出现在某次请求中且该请求得到回应；queued＝从未进入请求；no_response＝进入过请求但都没有回应。
+// 未被接受的插话（运行前 not_running、运行后 run_finished）不进入三分类。
 
-type Outcome = "delivered" | "undelivered" | "in-transcript-unanswered" | "not-running";
-
-/** 3.3 的记账：与 T24-3 runner 的补充同逻辑（那里会在 core-engine.ts 里另写一份） */
-function createSteerLedger(agent: Agent, report: (m: AgentMessage, o: Outcome) => void) {
-  let running = false;
-  const queued = new Set<AgentMessage>(); // 已调用 steer()，还没出现 message_end
-  const inCtx = new Set<AgentMessage>(); // 已写入会话记录，等带着它的请求正常返回
-  agent.subscribe((e) => {
-    if (e.type !== "message_end") return;
-    if (queued.delete(e.message)) return void inCtx.add(e.message);
-    if (e.message.role === "assistant" && e.message.stopReason !== "aborted" && e.message.stopReason !== "error") {
-      for (const m of inCtx) report(m, "delivered");
-      inCtx.clear();
-    }
-  });
-  return {
-    steer(m: AgentMessage) {
-      if (!running) return report(m, "not-running");
-      queued.add(m);
-      agent.steer(m);
-    },
-    async run(prompt: string) {
-      running = true;
-      try { await agent.prompt(prompt); } finally {
-        running = false;
-        for (const m of queued) report(m, "undelivered");
-        for (const m of inCtx) report(m, "in-transcript-unanswered");
-        queued.clear(); inCtx.clear();
-        agent.clearSteeringQueue();
-      }
-    },
-    get size() { return queued.size + inCtx.size; },
-  };
-}
+type Outcome = "delivered" | "queued" | "no_response" | "not_running" | "run_finished";
 
 const HOOKS = [
   "idleBefore", "start", "msgUpdate", "toolRunning", "betweenToolSettles", "beforeToolCall", "afterToolCall",
@@ -91,7 +62,7 @@ async function runScenario(sc: Scenario) {
   let finishTurnEnded = false;
   const outcomes = new Map<string, Outcome[]>();
   let agent!: Agent;
-  let ledger!: ReturnType<typeof createSteerLedger>;
+  const ledger = createSteerLedger();
   const cur = () => Math.max(0, reqs.length - 1);
   const fire = (at: Hook) => {
     if (run !== 1) return;
@@ -103,7 +74,8 @@ async function runScenario(sc: Scenario) {
       for (let k = a.what === "steer2" ? 2 : 1; k > 0; k--) {
         const text = `S${steers.length + 1}`;
         steers.push({ text, at });
-        ledger.steer({ role: "user", content: text, timestamp: 0 });
+        const r = ledger.steer(text);
+        if (r !== "ok") outcomes.set(text, [...(outcomes.get(text) ?? []), r]);
       }
     });
   };
@@ -132,7 +104,7 @@ async function runScenario(sc: Scenario) {
   };
 
   agent = new Agent({
-    streamFn,
+    streamFn: ledger.wrap(streamFn),
     initialState: { model, tools: [tool] },
     steeringMode: sc.steeringMode,
     toolExecution: sc.toolExecution,
@@ -145,10 +117,6 @@ async function runScenario(sc: Scenario) {
     },
     prepareNextTurn: async () => { fire("prepareNextTurn"); return undefined; },
     prepareRequest: async () => { fire("prepareRequest"); return undefined; },
-  });
-  ledger = createSteerLedger(agent, (m, o) => {
-    const t = userText(m)!;
-    outcomes.set(t, [...(outcomes.get(t) ?? []), o]);
   });
   agent.subscribe((e) => {
     if (e.type === "agent_start") fire("start");
@@ -174,15 +142,22 @@ async function runScenario(sc: Scenario) {
     return () => { pendingKeys = t.keys.slice(0, t.n); return fauxAssistantMessage(calls, { stopReason: "toolUse" }); };
   }));
 
+  // 与 core-engine.ts 相同的用法：start → prompt → 返回后 settle（清空 core 队列并给出两类未送达）
+  const runTask = async (prompt: string) => {
+    ledger.start(agent);
+    await agent.prompt(prompt); // 模型出错与中止都 resolve，不抛
+    return ledger.settle();
+  };
   fire("idleBefore");
-  await ledger.run("P");
+  const u1 = await runTask("P");
   fire("idleAfter");
-  const afterRun1 = { queued: agent.hasQueuedMessages(), ledger: ledger.size, transcript: agent.state.messages.map(userText) };
+  for (const { text: t } of steers) if (!outcomes.has(t)) outcomes.set(t, [u1.queued.includes(t) ? "queued" : u1.noResponse.includes(t) ? "no_response" : "delivered"]);
+  const afterRun1 = { queued: agent.hasQueuedMessages(), undelivered: u1 };
 
   run = 2; // 下一个任务：未送达的插话不能拼进它的请求（Review Focus 1）
   faux.setResponses([fauxAssistantMessage("done2")]);
-  await ledger.run("P2");
-  const afterRun2 = { queued: agent.hasQueuedMessages(), ledger: ledger.size };
+  const u2 = await runTask("P2");
+  const afterRun2 = { queued: agent.hasQueuedMessages(), undelivered: u2 };
 
   const replies = await Promise.all(reqs.map((r) => r.reply));
   return { reqs, replies, steers, outcomes, afterRun1, afterRun2, abortFired, finishTurnEnded };
@@ -192,20 +167,24 @@ function check(sc: Scenario, r: Awaited<ReturnType<typeof runScenario>>) {
   const ok = (i: number) => r.replies[i].stopReason !== "aborted" && r.replies[i].stopReason !== "error";
   const run1Error = r.reqs.some((q, i) => q.run === 1 && r.replies[i].stopReason === "error");
   const order = new Map(r.steers.map((s, i) => [s.text, i]));
+  const { queued, noResponse } = r.afterRun1.undelivered;
+  // 作者补充 2：两条事件的 texts 无交集，并集等于全部未送达的插话（各自不重复）
+  expect(queued.filter((t) => noResponse.includes(t)), "P1 queued 与 no_response 无交集").toEqual([]);
+  expect(new Set([...queued, ...noResponse]).size, "P1 未送达不重复").toBe(queued.length + noResponse.length);
+  for (const t of [...queued, ...noResponse]) expect(r.outcomes.get(t), `P1 ${t} 是被接受的插话`).not.toEqual(["not_running"]);
   for (const { text, at } of r.steers) {
     const o = r.outcomes.get(text) ?? [];
     expect(o, `P1 ${text} 恰好一个结局`).toHaveLength(1);
     const outcome = o[0];
+    SEEN.add(outcome!);
     const run1 = r.reqs.map((q, i) => [q, i] as const).filter(([q]) => q.run === 1 && q.users.includes(text));
-    const inTranscript = r.afterRun1.transcript.includes(text);
-    if (outcome === "delivered") expect(run1.some(([, i]) => ok(i)), `P3 ${text}`).toBe(true);
-    else expect(run1.some(([, i]) => ok(i)), `P3' ${text} 未送达却有正常请求带着它`).toBe(false);
-    if (outcome === "undelivered" || outcome === "not-running") {
+    // 三分类按请求定义（P3–P5），与会话记录无关
+    expect(outcome === "delivered", `P3 ${text}：已送达 ⇔ 某次带着它的请求得到回应`).toBe(run1.some(([, i]) => ok(i)));
+    if (outcome === "queued" || outcome === "not_running" || outcome === "run_finished")
       expect(r.reqs.some((q) => q.users.includes(text)), `P4 ${text} 不在任何请求（含下一个任务）`).toBe(false);
-      expect(inTranscript, `P4 ${text} 不在会话记录`).toBe(false);
-    }
-    if (outcome === "in-transcript-unanswered") expect(inTranscript && run1.length > 0, `P5 ${text}`).toBe(true);
-    if (at === "idleBefore" || at === "idleAfter") expect(outcome, `空闲插话 ${text}`).toBe("not-running");
+    if (outcome === "no_response") expect(run1.length > 0 && !run1.some(([, i]) => ok(i)), `P5 ${text}`).toBe(true);
+    if (at === "idleBefore") expect(outcome, `运行前插话 ${text}`).toBe("not_running");
+    if (at === "idleAfter") expect(outcome, `运行后插话 ${text}`).toBe("run_finished");
     // P10：没有 abort、没有模型出错、没有 finishTurn→end 时，运行中（agent_end 之前）插的话都送达。
     // 模型出错与 abort 同属硬退出（agent-loop.js:148-158 先调 finishTurn、发 turn_end，再不取队列就返回；V2），见下方固定用例
     if (!r.abortFired && !run1Error && !r.finishTurnEnded && !["idleBefore", "idleAfter", "agentEnd"].includes(at)) expect(outcome, `P10 ${text}@${at}`).toBe("delivered");
@@ -219,19 +198,21 @@ function check(sc: Scenario, r: Awaited<ReturnType<typeof runScenario>>) {
     if (sc.steeringMode === "one-at-a-time") expect(ss.filter((s) => !prev.has(s)).length, `P8 请求 ${i}`).toBeLessThanOrEqual(1);
     prev = new Set(ss);
   }
-  expect([r.afterRun1.queued, r.afterRun1.ledger, r.afterRun2.queued, r.afterRun2.ledger], "P9 收尾队列与账本为空").toEqual([false, 0, false, 0]);
+  expect([r.afterRun1.queued, r.afterRun2.queued, r.afterRun2.undelivered], "P9 收尾后 core 队列为空，下一个任务没有遗留").toEqual([false, false, { queued: [], noResponse: [] }]);
 }
 
 const SEED = 20261129;
 const HIT = new Set<Hook>(); // 实际执行过 action 的钩子时刻（seed 固定，结果确定）
+const SEEN = new Set<Outcome>(); // 实际出现过的结局
 
 it("every steer is delivered exactly once or reported, and never leaks into the next task (fast-check)", async () => {
   await fc.assert(fc.asyncProperty(scenarioArb, async (sc) => check(sc, await runScenario(sc))), { numRuns: 300, seed: SEED });
   expect(HOOKS.filter((h) => !HIT.has(h)), "14 个钩子时刻都要真正触发过 action").toEqual([]);
+  expect([...SEEN].sort(), "五种结局都真正出现过").toEqual(["delivered", "no_response", "not_running", "queued", "run_finished"]);
 }, 120_000);
 
 // 加入 error 轮后（三种轮次等权重时）seed 20261129 找到的反例（当时 P10 未排除模型出错）：出错回合的 finishTurn 里插话，
-// core 硬退出不取队列 → 记账报 undelivered，且不进下一个任务的请求。固定下来，验证 V2 窗口被记账接住。
+// core 硬退出不取队列 → 记账报 undelivered（T24-3 起为 queued），且不进下一个任务的请求。固定下来，验证 V2 窗口被记账接住。
 it("steer during finishTurn of a model-error turn is reported undelivered and does not leak (frozen counterexample)", async () => {
   const sc: Scenario = {
     script: [{ kind: "error" }, { kind: "tools", n: 1, keys: [0, 0, 0] }],
@@ -240,7 +221,7 @@ it("steer during finishTurn of a model-error turn is reported undelivered and do
   };
   const r = await runScenario(sc);
   expect(r.replies.map((x) => x.stopReason)).toEqual(["error", "stop"]);
-  expect(r.outcomes.get("S1")).toEqual(["undelivered"]);
+  expect(r.outcomes.get("S1")).toEqual(["queued"]);
   expect(r.reqs.some((q) => q.users.includes("S1"))).toBe(false);
   check(sc, r);
 });

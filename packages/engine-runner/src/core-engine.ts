@@ -5,6 +5,7 @@ import { convertCoreEvent } from "./core-event-converter.js";
 import type { createInterceptCoordinator } from "./intercept-coordinator.js";
 import { createRawEventRecorder } from "./raw-event-recorder.js";
 import { createRunEvents } from "./run-events.js";
+import { createSteerLedger, type SteerStatus } from "./steer-ledger.js";
 
 export const CLEANUP_LIMIT_MS = 5000;
 export const RECORDER_OPEN_LIMIT_MS = 5_000;
@@ -20,6 +21,7 @@ export class CoreEngine {
   #run: Promise<void> | undefined;
   #stop: Promise<void> | undefined; // 已开始清理：之后不再发布进度事件
   #startStop: (() => Promise<void>) | undefined; // Agent 建好后才可由 cancel 触发；之前的取消由 run 在建好后处理
+  readonly #steers = createSteerLedger();
 
   constructor(
     private readonly opts: {
@@ -42,6 +44,11 @@ export class CoreEngine {
   run(task: StartTask): Promise<void> {
     if (this.#run) return Promise.reject(new Error("CoreEngine runs only one task"));
     return (this.#run = this.#execute(task));
+  }
+
+  /** 插话（engine.md 2.5）：run.started 之前 not_running；清理中给出送达报告之后 run_finished */
+  steer(text: string): SteerStatus {
+    return this.#steers.steer(text);
   }
 
   async cancel(): Promise<void> {
@@ -75,6 +82,11 @@ export class CoreEngine {
                 () => agent?.abort(), // 中止模型请求与工具（bash 整组 SIGKILL）；之后 core 不再执行新的工具调用
                 () => killProcessGroups?.(), // 工具留下的后台进程（tools.md 1.2）；放在等待之前，等待超时也已执行
                 () => agent?.waitForIdle(), // 等 agent_end 的监听器跑完，之后不会再有事件
+                () => { // core 已停下：送达报告是清理中放行的第二种进度事件（engine.md 2.3），先 queued 后 no_response
+                  const { queued, noResponse } = this.#steers.settle();
+                  if (queued.length) events.publish({ type: "steer.undelivered", texts: queued, reason: "queued" });
+                  if (noResponse.length) events.publish({ type: "steer.undelivered", texts: noResponse, reason: "no_response" });
+                },
                 () => recorder?.close(),
               ])
                 try {
@@ -130,11 +142,13 @@ export class CoreEngine {
         task, modelsPath: this.opts.modelsPath, roots: { read: [this.opts.workDir], write: this.opts.workDir },
         tools: this.opts.tools, thinkingLevel: this.opts.thinkingLevel, decide: coordinator.decide, signal: abort.signal,
         onModelRetry: (failed, attempt) => onCoreEvent({ type: "model_request_retry", attempt, message: failed }),
+        wrapStreamFn: this.#steers.wrap,
       });
       agent = created.agent;
       killProcessGroups = created.killProcessGroups;
       agent.subscribe(onCoreEvent);
       events.publish({ type: "run.started", snapshot: created.snapshot });
+      this.#steers.start(agent);
     } catch (e) {
       this.#outcome = { type: "run.failed", reason: message(e) }; // 启动失败优先于更早的取消：首事件只能是 run.started 或 run.failed
       return stop();

@@ -175,3 +175,49 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - `loadModel` 不读 `!command` 密钥、headers、thinkingLevelMap、inputLimits、promptCache（`shortcut:` 注释），现有配置都没用到。
 - `scripts/t1-usage.ts` 按助手 `message_end` 数模型请求，T24-2 起被重试的失败尝试只有 `model_request_retry`、没有 `message_end`，所以它会少数这些尝试；用它统计 T24-S 的数据前要补上。
 - （返修 1）进程组集合不跟踪组何时全部退出：运行期间 pgid 被系统复用时，清理可能误杀无关进程组（`shortcut:` 注释）；在运行时长内概率极低。（返修 2：维持为已知限制，作者 2026-11-29："3. 不修，维持已知限制。"）
+
+# T24-3：插话经协议进入 runner；T1 第 7、8、10、11 条在 core 上的回归（2026-11-29 追加）
+
+## T24-3.1 做了什么
+
+- 协议加客户端消息 `steer{requestId, text}`、错误码 `not_running`、进度事件 `steer.undelivered{texts, reason}`；`EngineClient.steer(text)`。契约见 engine.md 2.5（新）、2.3（第二个例外）、第 3 节，agent-events.md 1.1。
+- runner 的送达记账 `steer-ledger.ts`：在流式函数边界（重试层外面）按对象引用认出插话，按作者的三分类记账；清理中 core 停下后给出报告、清空 core 队列，不续跑（#6）。`steeringMode: "all"`（#8）。
+- T1 回归：`core-context-files.test.ts`（敌意仓库，T1 第 7、8、10、11 条）；`tests/T1-regression.md` 列出 T1 第 1–11 条对应的测试。
+
+## T24-3.2 代码地图
+
+| 文件 | 作用 |
+|---|---|
+| `packages/engine-runner/src/steer-ledger.ts`（新） | `createSteerLedger()`：`wrap(streamFn)` 观察每次请求带了哪些插话、回复是否正常结束；`start(agent)`、`steer(text)`、`settle()` |
+| `packages/engine-runner/src/core-engine.ts` | `steer(text)`；`run.started` 之后 `start`；清理步骤在 `waitForIdle` 之后 `settle` 并发 `steer.undelivered`（先 queued 后 no_response） |
+| `packages/engine-runner/src/core-agent.ts` | `wrapStreamFn` 参数（包在 `withRetry` 外）；`steeringMode: "all"` |
+| `packages/engine-runner/src/runner-server.ts` | `steer`：idle → `not_running`，finished → `run_finished`，其余交给引擎；拒绝不关闭连接 |
+| `packages/engine-protocol/src/{engine-messages,agent-events}.ts` | `SteerSchema`、`not_running`、`steer.undelivered` |
+| `tests/helpers/runner-harness.ts`（新） | 真实 runner 子进程 + fake server + EngineClient 的最小启动器 |
+| `tests/helpers/fake-openai-server.ts` | `error` 轮可设 `delayMs` |
+
+## T24-3.3 与计划的偏差
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 1. 计划 Step 1 第 4 个场景（最后一轮回复期间插话 → 未送达）换成 A1、A2、A3 | 原场景与 steer-state-machine.md 第 2 节 Streaming 行、探针 B 以及 `agent-loop.js` 的 D1 取队列矛盾：纯文本最后一轮期间插话，core 会多跑一轮并送达。A2 现在把这个行为固定下来 | 提议人：AI（T24-3 实现子 agent）；确认人：作者（2026-11-29："都按建议：问题 1 选 A 并加 A3"） | 计划已在 22759e1 修订 |
+| 2. 取消时也发 `steer.undelivered`，作为 engine.md 2.3 的第二个例外 | 不发的话取消时的未送达插话没有任何报告，违反"每条插话恰好属于一类" | 提议人：AI；确认人：作者（2026-11-29："问题 2 发（作为契约 2.3 的第二个例外，在终止事件之前发出）"） | 契约 2.3 |
+| 3. 送达按**请求**三分类，记账的观察点从 `message_end`（3.3 原文）移到流式函数边界；T24-1 性质测试的不变量随之修改：P3「已送达 ⇔ 某次带着它的请求得到回应」（双向）、P4「queued／被拒绝 ⇒ 不在任何请求（含下一个任务）」、P5「no_response ⇔ 进过请求但都没有回应」；去掉按会话记录的断言；新增 P1「queued 与 no_response 无交集、不重复」与"五种结局都出现过"的覆盖断言；`numRuns: 300`、seed 不变 | 作者的三分类按请求定义，`message_end` 只能说明写入了记录（steer-state-machine.md 2.2 末条）。按引用识别可行：core 默认 `convertToLlm` 是 `filter`，pi-ai `normalizeContext` 只在前面补 system（`[initial, ...messages]`），流式函数收到的就是原对象。变异检查：把"error 不算回应"删掉后性质测试报 `P3 S1：已送达 ⇔ 某次带着它的请求得到回应: expected true to be false` | 提议人：AI；确认人：作者（2026-11-29："送达定义统一为三类，每条插话恰好属于其一：已送达（出现在请求中且得到回应）、未送达-queued（从未进入请求）、未送达-no_response（进入请求但无回应）。契约、记账实现与 T24-1 性质测试的不变量都按此修改。"）；观察点由 AI 选定（协调者建议请求边界） | 3.3 的 `undelivered` / `in-transcript-unanswered` 作废（分析文档已追加修订说明） |
+| 4. "请求"包括已中止的请求（signal 已中止时 core 仍调用流式函数）：V5（工具执行中取消）里的插话算 `no_response` | 不依赖 SDK 在 signal 已中止时是否真的发出 HTTP 请求；`no_response` 也是更保守的说法（模型可能看到过） | 提议人：AI；确认人：待作者确认 | engine.md 2.5 写明"已中止的请求也算" |
+| 5. 接受插话的时间段是 `run.started` 之后到清理中 core 停下（`waitForIdle` 之后）给出报告为止，而不是到 `prompt()` 返回为止；`run.started` 之前回 `not_running` | 自然结束、失败、取消只有一个记账收尾点；清理中接受的插话会如实报告为 `queued`。`run.started` 之前不接受，是为了不在 `run.started` 前发事件（第一事件规则） | 提议人：AI；确认人：待作者确认 | 契约 2.5 与第 3 节已按此写；`run.started` 之前的窗口只有几毫秒 |
+| 6. 记账写成独立模块 `steer-ledger.ts`，CoreEngine 与性质测试共用（计划写的是"在 core-engine.ts 里另写一份"） | 性质测试测的就是产品代码，不会出现两份不一致的逻辑 | 提议人：AI；确认人：待作者确认（只影响写法） | 无 |
+| 7. A3 与"两类同时出现"合成一个用例（S1 进了被取消的请求 → no_response；S2 在挂起期间到达 → queued） | 一个场景同时满足两条要求 | 提议人：AI；确认人：待作者确认（只影响写法） | 无 |
+| 8. `steeringMode: "all"`，不用 pi 默认的 `"one-at-a-time"` | `one-at-a-time` 送出 n 条插话要多 n 次请求；硬退出时剩下的会静默留在队列里；`peekQueuedMessages()` 只返回队首（steer-state-machine.md 2.1、V4、V9） | 确认人：作者（2026-11-29："按建议（#6 报告未送达不续跑；#7 空闲拒绝回 not_running；#8 用 "all"）"） | 偏离 pi 默认 |
+
+## T24-3.4 验证记录
+
+- RED（实现前，契约与代码都没改）：`pnpm vitest run tests/unit/engine-messages.test.ts tests/unit/agent-events.test.ts tests/unit/model-request-retry.test.ts tests/integration/core-steer.property.test.ts tests/integration/core-steer-runner.test.ts tests/integration/core-context-files.test.ts tests/integration/core-engine.test.ts` → `Test Files 5 failed | 2 passed (7)`，`Tests 9 failed | 105 passed (114)`：性质测试报 `Cannot find module '…/steer-ledger.js'`；`client.steer is not a function`、`engine.steer is not a function`；schema 用例在 `steer`、`not_running`、`steer.undelivered` 上失败。一开始就通过的：`does not retry 400`（pi-ai 本来就不重试 400，这条用例是 A1 的前提保护）、`core-context-files`（core 本来就不加载仓库资源，这条用例是 T1 第 7、8 条的回归）。
+- GREEN：同一命令 → `Test Files 7 passed (7)`，`Tests 116 passed (116)`。`core-steer-runner` 与 `core-context-files` 连续跑 5 次，每次 `Tests 6 passed (6)`。
+- 全量：`pnpm typecheck && pnpm test && pnpm check:pi` → typecheck 无错误；`Test Files 29 passed (29)`，`Tests 541 passed | 6 skipped (547)`（跳过的 6 条是 t1-real-run 的"等 T24-4/T24-5 加回 read/search 后恢复"）；`pi 1.5.1 版本锁定检查通过`。
+- **未运行**：Python 评测测试（`eval/tests`，没有虚拟环境；Python 客户端不发 `steer`）；真实模型（T24-10）；runner-server 层"结束后 steer → run_finished"的端到端用例（结束时 runner 立即关闭连接，回复与关闭竞态，没法稳定观察；这个错误码在 CoreEngine 层测过，server 层是一行映射）。
+
+## T24-3.5 已知限制
+
+- `steer` 被接受时没有确认消息，所以 A1、A2 只能靠时间余量让插话落在请求进行中：A1 在第 2 个请求到达后插话，fake server 1.5 秒后才回 400；A2 在第一个文本块时插话，后两块各隔 1 秒。机器卡顿超过这些余量时会误报失败。
+- 清理失败或超时（`waitForIdle` 卡住）时不会有 `steer.undelivered`（契约 2.5 已写明）。
+- 送达报告只给出插话原文，不带 `requestId`；同一句话发两次时，网页没法分清是哪一次没送达。

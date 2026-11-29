@@ -37,6 +37,14 @@ it("does not retry 401", async () => {
   expect(r.types.at(-1)).toBe("error");
 });
 
+it("does not retry 400 (T24-3 A1 的前提：400 让运行立即以模型错误结束)", async () => {
+  const r = await call([{ kind: "error", status: 400 }, { kind: "text", chunks: ["never"] }]);
+  expect(r.requests).toBe(1);
+  expect(r.result).toMatchObject({ stopReason: "error" });
+  expect(r.result.errorMessage).toMatch(/400/);
+  expect(r.retried).toEqual([]);
+});
+
 it("gives up after maxRetries and returns the last error", async () => {
   const r = await call(Array.from({ length: 4 }, () => ({ kind: "error" as const, status: 500 })));
   expect(r.requests).toBe(4);

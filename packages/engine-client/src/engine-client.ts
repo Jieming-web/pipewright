@@ -100,6 +100,11 @@ export class EngineClient {
     this.send({ type: "cancel", requestId: this.id() });
   }
 
+  /** 插话（engine.md 2.5）：接受时无回复；not_running / run_finished 经 onError 交给调用方 */
+  steer(text: string): void {
+    this.send({ type: "steer", requestId: this.id(), text });
+  }
+
   /** 唯一终止事件；终止前断线或连接失败时 reject（不伪造 run.cancelled） */
   waitForEnd(): Promise<SequencedEvent> {
     return this.end;

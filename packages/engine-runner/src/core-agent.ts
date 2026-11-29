@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { Agent, type AgentTool, type ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentTool, type StreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { clampThinkingLevel, type AssistantMessage } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import type { RunSnapshot, StartTask } from "@forgepilot/engine-protocol";
@@ -36,6 +36,8 @@ export async function createCoreAgent(opts: {
   extraTools?: AgentTool<any>[];
   /** 被重试的失败尝试（core 不为它发 message_end）；见 model-request-retry.ts */
   onModelRetry: (failed: AssistantMessage, attempt: number) => void;
+  /** 包在重试层外的请求观察（插话送达记账，steer-ledger.ts） */
+  wrapStreamFn: (fn: StreamFn) => StreamFn;
 }): Promise<{ agent: Agent; snapshot: RunSnapshot; killProcessGroups(): void }> {
   const { task, roots } = opts;
   if (task.sessionDir !== undefined) throw new Error("sessionDir is not_implemented: session storage arrives in T25"); // runner 已先回 not_implemented，这里兜底
@@ -44,7 +46,8 @@ export async function createCoreAgent(opts: {
   const processGroups = new Set<number>(); // 本次运行中工具启动过的进程组
   const tools = [...TOOL_NAMES.filter((n) => names.includes(n)).map((n) => TOOLS[n](roots, processGroups)), ...(opts.extraTools ?? [])];
   const agent = new Agent({
-    streamFn: withRetry(streamSimple, opts.onModelRetry),
+    streamFn: opts.wrapStreamFn(withRetry(streamSimple, opts.onModelRetry)),
+    steeringMode: "all", // #8：同一取出点前到达的插话一次送出（默认 one-at-a-time 要多 n 次请求，硬退出时剩下的静默留在队列）
     getApiKey: () => apiKey,
     initialState: {
       systemPrompt: buildSystemPrompt(roots, task.contextFiles),
