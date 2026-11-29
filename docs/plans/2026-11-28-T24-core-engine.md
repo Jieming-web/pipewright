@@ -184,7 +184,7 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 - [ ] **Step 1：写失败测试**：`finds hits with path and line`；`no match is complete with zero hits`；`more than maxHits is partial and says more results exist`；`invalid regex is failed with grep's message`；`missing path is failed`；`does not search .git`；`path outside roots is rejected`；少量行为对照（pi 用 rg 且带 `--hidden`，我们用 grep：选 1–2 条，差异进 `EXPECTED_DIFFS`）。
 - [ ] **Step 2：运行确认失败** → FAIL。
 - [ ] **Step 3：先改契约，再实现**。
-- [ ] **Step 4：运行确认通过** → PASS。
+- [ ] **Step 4：运行确认通过** → PASS；`scripts/t1-real-run.ts` 恢复 read/search 后，`tests/integration/t1-real-run.test.ts` 跳过数为 0（作者 2026-11-29："T24-5 验收增加一条：t1-real-run 跳过数为 0。"；T24-2 时 6 个依赖 read/grep 的测试暂时跳过）。
 - [ ] **Step 5：提交** `feat(step24): Retriever 接口与 grep 搜索`。
 
 ### T24-S：服务器会话——"core + 全套工具、不压缩"跑难题探针、基线与噪声底（021 决定 1、2，修订 020 决定 3）
