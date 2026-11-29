@@ -14,7 +14,7 @@
 
 | type | 字段 | 说明 |
 |---|---|---|
-| `start_task` | `requestId, sessionId, prompt: string`；`model: {provider, id}`；`contextFiles: ContextFile[]`（必传，可为空）；`interceptMode: "callback" \| "policy"`；`resume?: {sessionFileRef}`；`sessionDir?: string` | 启动任务 |
+| `start_task` | `requestId, sessionId, prompt: string`；`model: {provider, id}`；`contextFiles: ContextFile[]`（必传，可为空）；`interceptMode: "callback" \| "policy"`；`resume?: {sessionFileRef}`；`sessionDir?: string`（T24-2 起返回 `not_implemented`，见 2.1） | 启动任务 |
 | `intercept_decision` | `requestId, callId` + `Decision` | 回答 `intercept_request` |
 | `confirm_response` | `requestId, confirmId` + `Confirmation` | 回答 `confirm_request` |
 | `cancel` | `requestId` | 取消任务 |
@@ -56,11 +56,12 @@
 
 - 第二个连接被拒绝。五道题各启动新 runner。
 - 启动被接受后，runner 先发 `accepted`，再发事件。
-- **第一事件规则**：`accepted` 之后的第一个事件是 `run.started` 或 `run.failed`。加载器或会话创建失败时只发布带原因的 `run.failed`（没有 `run.started`）；客户端不得假设第一个事件一定是 `run.started`。诊断文件（`--record-pi-events`）打不开同样属于启动失败：runner 在创建 pi 会话前等待文件打开结果，最多 5 秒；打开失败或超时，只发布带原因的 `run.failed`（没有 `run.started`）、不创建会话、不执行任何工具，清理成功时退出码为 0。等待期间收到取消，立即结束等待、按 `run.cancelled` 收尾（此时打开尚未完成、也没有失败，不适用 2.3 中“随后启动失败改为 `run.failed`”的例外）。打开卡住（例如没有读端的 FIFO）时，卡住的系统调用可能让 runner 无法自行退出，由启动者到停止时限强杀（见 3「进程退出」）（作者 2026-11-25 决定，Task 11 整体审查 M3）。
+- **第一事件规则**：`accepted` 之后的第一个事件是 `run.started` 或 `run.failed`。加载器或会话创建失败时只发布带原因的 `run.failed`（没有 `run.started`）；客户端不得假设第一个事件一定是 `run.started`。诊断文件（`--record-pi-events`）打不开同样属于启动失败：runner 在创建引擎（pi-agent-core 的 `Agent`）前等待文件打开结果，最多 5 秒；打开失败或超时，只发布带原因的 `run.failed`（没有 `run.started`）、不创建会话、不执行任何工具，清理成功时退出码为 0。等待期间收到取消，立即结束等待、按 `run.cancelled` 收尾（此时打开尚未完成、也没有失败，不适用 2.3 中“随后启动失败改为 `run.failed`”的例外）。打开卡住（例如没有读端的 FIFO）时，卡住的系统调用可能让 runner 无法自行退出，由启动者到停止时限强杀（见 3「进程退出」）（作者 2026-11-25 决定，Task 11 整体审查 M3）。
 - `running` 时再收到 `start_task`：返回 `already_running`（带该次启动自己的 `requestId`），不影响原任务。
 - `finished` 后不复用：任何 `start_task` 返回 `run_finished` 并关闭连接。
 - 有效启动前的拒绝（非法消息、`not_implemented`）保持 `idle`，客户端可修正后重试。
 - `interceptMode: "policy"` 与 `resume` 在 T1 返回 `not_implemented`，且不创建会话、不执行工具。（Python 客户端 T2、策略直连 T3、恢复 T5 实现。）
+- 带 `sessionDir` 的 `start_task` 自 T24-2 起同样返回 `not_implemented`（会话存储改为自研，T25 实现）。
 
 ### 2.2 拦截与确认
 
@@ -81,7 +82,7 @@
 
 ### 2.4 错误分层
 
-协议校验错误用 `error` 消息；已接受任务的运行异常用 `run.failed` 事件。原始 pi 录制只写 runner 本地诊断文件，不进入协议。
+协议校验错误用 `error` 消息；已接受任务的运行异常用 `run.failed` 事件。原始引擎事件录制（pi-agent-core 事件与本项目重试层的 `model_request_retry`，见 `agent-events.md` 2.1）只写 runner 本地诊断文件，不进入协议。
 
 ## 3. 错误与状态语义
 
@@ -90,7 +91,7 @@
 | 消息非法 JSON、缺字段、类型/路径/决策不合法 | `error{code:"invalid_message"}`，`requestId` 可缺 | 修正后重发；未启动时仍为 `idle` |
 | 运行中再次 `start_task` | `error{requestId: 第二次的, code:"already_running"}` | 用 `requestId` 与首次启动区分；原任务不受影响 |
 | 任务结束后再启动 | `error{code:"run_finished"}` 并关闭 | 启动新 runner |
-| `policy` 或 `resume` | `error{code:"not_implemented"}` | T1 不支持，改用 `callback` 且不带 `resume` |
+| `policy`、`resume` 或 `sessionDir` | `error{code:"not_implemented"}` | 尚不支持，改用 `callback` 且不带 `resume`、`sessionDir` |
 | 迟到/重复/不匹配的决定或确认 | `error{code:"stale_response"}` | 忽略，已完成的决定不变 |
 | runner 内部错误（非任务失败） | `error{code:"internal"}`（保留：T1 的 runner 还没有发出它的路径，见实现说明「T1 收尾」整体审查 M6） | 视为不可恢复，重启 runner |
 | 已接受任务的运行异常 | `run.failed{reason}` 事件 | 按终止事件处理 |
@@ -104,7 +105,7 @@
 | 空闲/未启动连接 | 30 秒后退出 | 是 |
 | 清理（取消或结束后） | 5 秒；超时或失败发带原因的 `run.failed`，runner 非零退出 | 否 |
 | 诊断文件打开（`--record-pi-events`，创建会话前） | 5 秒；失败或超时只发带原因的 `run.failed`，不执行工具；等待中收到取消立即按 `run.cancelled` 收尾 | 否 |
-| 模型请求重试 | 沿用 pi 默认：最多 3 次，退避 2/4/8 秒，用尽约 14 秒后 `run.failed` | 否（T1 不提供，需要时再加；作者 2026-11-23 决定） |
+| 模型请求重试 | 本项目在流式函数外的重试层（core 没有自动重试，决定 #14）：只重试 pi-ai `isRetryableAssistantError` 判为暂时性的错误（429、5xx、连接错误等），上下文超限不重试；最多重试 3 次，退避 2/4/8 秒，用尽约 14 秒后 `run.failed`；退避期间收到取消立即停止 | 否 |
 
 **连接来源**：runner 只监听 127.0.0.1，并在握手阶段拒绝带 `Origin` 头的连接（浏览器页面一定带，启动者的进程客户端不带），被拒绝的连接不占用唯一客户端位置。这只挡同机浏览器页面，调用方身份鉴权由 T4/T8 实现（作者 2026-11-23 决定）。
 
@@ -112,15 +113,15 @@
 
 清理卡在系统调用上时（例如诊断文件写入阻塞），runner 会先发出带原因的 `run.failed`，但进程可能无法自行退出（Node 退出时要回收卡住的线程池线程）。因此启动者必须设停止时限（默认 10 秒，不少于清理 5 秒 + 关闭连接 1 秒），到时强杀 runner 的整个进程组，并按非零退出处理（作者 2026-11-23 决定）。停止时限从启动者最早有理由认为 runner 该退出的时刻开始计时：发出取消或 SIGTERM、收到终止事件（`run.settled`/`run.failed`/`run.cancelled`）、或客户端连接关闭/断开，取其中最早者；runner 自己的空闲超时启动者不一定能感知，可不覆盖。计时用单调时钟（如 `performance.now()`），不用系统时间。停止时限必须明显长于 runner 内部收尾上限：引擎清理 5 秒 + 兜底 1 秒 + 等客户端关闭 1 秒 = 7 秒 < 10 秒，否则会把正常收尾中的 runner 强杀（作者 2026-11-24 决定）。诊断文件打开等待（最多 5 秒）发生在终止事件之前，并与取消竞速：发出取消时等待立即结束，等待超时时才发出终止事件，二者都早于清理开始，不与清理时限叠加，所以停止时限仍从最早的退出信号起算、上述 7 秒 < 10 秒的算术不变；打开卡住的线程池线程让 runner 无法自行退出时，同样由启动者到时强杀（作者 2026-11-25 决定）。
 
-**工具进程**：pi 的 bash 工具以独立会话启动，不在 runner 的进程组里。正常结束、取消和清理失败时由 pi 的 abort/dispose 结束工具；runner 被强杀时正在运行的工具可能残留。这是 T1 的已知限制，由沙箱任务用容器或 cgroup 整体回收（作者 2026-11-23 决定）。
+**工具进程**：bash 工具的子进程单独成一个进程组，不在 runner 的进程组里。超时、取消和清理时向它的整个进程组发 `SIGKILL`（`tools.md` 1.2）；runner 被强杀时正在运行的工具可能残留。这是已知限制，由沙箱任务用容器或 cgroup 整体回收（作者 2026-11-23 决定）。
 
-**激活工具**：runner 启动参数 `--tools <名字,名字>` 指定 pi 内置工具中激活哪些，只有它们会声明给模型，pi 系统提示中的工具清单与工具规则随之变化；未给时沿用 pi 默认（read/bash/edit/write）；名字为空或不是 pi 内置工具时，runner 不监听、非零退出。声明清单只是第一道防线：调用方拦截仍须拒绝清单之外的工具（作者 2026-11-24 决定）。
+**激活工具**：runner 启动参数 `--tools <名字,名字>` 指定 `tools.md` 的工具清单（`TOOL_NAMES`，T24-2 只有 `bash`）中激活哪些，只有它们会声明给模型；未给时激活清单中的全部工具；名字为空或不在清单中时，runner 不监听、非零退出。系统提示词是固定短文本（决定 #16），不随工具清单变化。声明清单只是第一道防线：调用方拦截仍须拒绝清单之外的工具（作者 2026-11-24 决定；T24-2 改为本项目工具清单）。
 
-**思考级别**：runner 启动参数 `--thinking <级别>` 设置 pi 会话的思考级别，取值为 pi 支持的级别名；未给时为 `off`（与此前行为一致）；不认识的取值时 runner 不监听、非零退出。思考内容只在原始事件中，不进入 `message.completed` 等交给调用方的最终回答文本（作者 2026-11-24 决定）。
+**思考级别**：runner 启动参数 `--thinking <级别>` 设置 pi-agent-core 的思考级别，取值为 core 支持的级别名（off/minimal/low/medium/high/xhigh/max）；模型条目不支持思考时按 pi-ai `clampThinkingLevel` 降级；未给时为 `off`（与此前行为一致）；不认识的取值时 runner 不监听、非零退出。思考内容只在原始事件中，不进入 `message.completed` 等交给调用方的最终回答文本（作者 2026-11-24 决定）。
 
-**外部程序与离线**：pi 的 grep 依赖 ripgrep，runner 要求 `rg` 在 PATH 上，由部署方安装。runner 进程设 `PI_OFFLINE=1`，pi 不得在运行时联网下载工具或包；缺 `rg` 时 grep 调用以错误结果返回，不静默下载（作者 2026-11-24 决定）。
+**外部程序与离线**：~~pi 的 grep 依赖 ripgrep，runner 要求 `rg` 在 PATH 上，由部署方安装。runner 进程设 `PI_OFFLINE=1`，pi 不得在运行时联网下载工具或包；缺 `rg` 时 grep 调用以错误结果返回，不静默下载（作者 2026-11-24 决定）。~~ T24-2 起 runner 不再含 pi-coding-agent（也就没有会联网下载的 pi 内置工具），只有 bash，不依赖 `rg`，也不再设 `PI_OFFLINE`；搜索工具对外部程序的要求在 T24-5 重新规定。
 
-**会话根目录**：runner 启动时必须配置 `sessionsRoot`（CLI `--sessions-root`），没有默认值。`start_task.sessionDir` 只能是它下面的相对路径；绝对路径、`..` 越界、经软链接跳出根目录时，任务以带原因的 `run.failed` 结束，不创建会话（作者 2026-11-23 决定）。
+**会话根目录**：runner 启动时必须配置 `sessionsRoot`（CLI `--sessions-root`），没有默认值。~~`start_task.sessionDir` 只能是它下面的相对路径；绝对路径、`..` 越界、经软链接跳出根目录时，任务以带原因的 `run.failed` 结束，不创建会话（作者 2026-11-23 决定）。~~ T24-2 起 `sessionDir` 返回 `not_implemented`（见 2.1），会话存储在 T25 实现，届时重新规定 `sessionDir` 的校验。
 
 **传输：stdio 桥**：评测框架在容器里跑 runner、经 `docker exec -i` 通信，只有 stdin/stdout 可用，因此提供桥 `node stdio-bridge.js --runner <runner main.js> -- <runner 参数…>`（`packages/engine-client/src/stdio-bridge.ts`）。桥用启动者（`spawnRunner`）启动 runner，读到 `RUNNER_LISTENING` 端口后连接 `ws://127.0.0.1:<端口>`（不带 `Origin`）。stdin 的每一行原样作为一个 WebSocket 文本帧发出；收到的每个帧原样写成 stdout 的一行，stdout 只有协议行。桥不校验、不改写消息，校验留在两端（非法 JSON 行照常转发，runner 回 `invalid_message`）。帧里含换行时，桥向 stderr 写说明、终止 runner 并以 2 退出。stdin EOF 时桥关闭 WebSocket，runner 按断线取消并退出（见 3「进程退出」）；WebSocket 关闭后桥按启动者的停止时限等 runner 退出，桥的退出码等于 runner 的退出码，runner 被强杀（信号终止或到停止时限）时为 137。runner 的 stderr 在 runner 退出后原样写到桥的 stderr（不是实时流）。runner 在监听前退出时，桥写出其 stderr，以其退出码（没有则 1）退出（作者 2026-11-25 决定，T2-4）。
 
@@ -168,3 +169,4 @@
 | 2026-11-25 | 措辞更正：第一事件规则中等待期间取消一句，「此时没有打开任何文件」改为「此时打开尚未完成」（取消后底层打开仍可能稍后完成） | 作者 2026-11-25（T2-1 返修） | 无（不改行为） |
 | 2026-11-25 | 2.3：清理过程中放行 `model.request.finished`（终止事件之前）；强杀时进行中的请求没有该事件 | 评测框架需求（T2-3） | T2 评测框架 |
 | 2026-11-25 | 新增传输「stdio 桥」：stdin/stdout 行与 WebSocket 帧一一对应，退出码约定（runner 退出码，强杀为 137，帧含换行为 2） | 评测框架需求（T2-4） | T2 评测框架 |
+| 2026-11-29 | 引擎改为 pi-agent-core（`RunSnapshot.engine.name` 为 `pi-agent-core`）：`sessionDir` 返回 `not_implemented`；`--tools` 改为本项目工具清单（T24-2 只有 bash，未给时全部激活）；模型请求重试改由本项目重试层实现（规则不变：最多 3 次、2/4/8 秒）；工具进程按进程组结束；不再依赖 `rg`、不设 `PI_OFFLINE`；诊断录制改为 core 事件 | 018（改接 pi-agent-core）；T24 计划 #14、#16；T24-2 | T24-S 评测、engine-client、T2 评测框架 |
