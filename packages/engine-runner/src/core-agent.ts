@@ -61,15 +61,19 @@ export async function createCoreAgent(opts: {
   const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
   return {
     agent,
-    // 作者 2026-11-29："运行结束时杀掉 bash 的整个进程组"。已不存在的组（ESRCH）跳过，其他错误抛出
+    // 作者 2026-11-29："运行结束时杀掉 bash 的整个进程组"。其他错误不中断其余组，全部试完再抛第一个。
+    // ESRCH（组已不存在）与 EPERM 视为已结束：macOS 对刚被整组 SIGKILL、成员还是僵尸的组返回 EPERM（实测：杀后 1 ms 再杀，20 次中 11 次 EPERM）
     // shortcut: 不跟踪组何时全部退出，pgid 在运行期间被系统复用时会误杀；运行时长内复用概率极低，出问题再按组存活检查
     killProcessGroups: () => {
+      let first: { e: unknown } | undefined;
       for (const g of processGroups)
         try {
           process.kill(-g, "SIGKILL");
         } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code !== "ESRCH" && code !== "EPERM") first ??= { e };
         }
+      if (first) throw first.e;
     },
     snapshot: {
       engine: { name: "pi-agent-core", version: CORE_VERSION },

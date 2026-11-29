@@ -271,6 +271,45 @@ describe.sequential("CoreEngine 运行结束时结束 bash 留下的进程组", 
     await vi.waitFor(() => expect(gone(bgPid())).toBe(true), { timeout: 2000 });
   }, 10_000);
 
+  // 返修 2 小问题 1：某个组结束失败时其余照样尝试，全部尝试完再报第一个错误
+  it("一个进程组结束失败：其余组仍被结束，run.failed 带清理原因", async () => {
+    const cmd = (n: number) => `sleep 30 & echo $! > bg${n}.pid; echo $$ > pg${n}`; // $$ = bash 的 pid = 进程组号
+    const s = await serve([
+      { kind: "toolCall", name: "bash", args: { command: cmd(1) }, id: "call_1" },
+      { kind: "toolCall", name: "bash", args: { command: cmd(2) }, id: "call_2" },
+      { kind: "text", chunks: ["done"] },
+    ]);
+    writeModels(s.baseUrl);
+    const pg = (n: number) => Number(readFileSync(p(`work/pg${n}`), "utf8"));
+    const pid = (n: number) => Number(readFileSync(p(`work/bg${n}.pid`), "utf8"));
+    const kill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation((target, sig) => {
+      if (sig === "SIGKILL" && target === -pg(1)) throw Object.assign(new Error("kill EIO"), { code: "EIO" }); // ESRCH/EPERM 视为已结束，注入别的错误
+      return kill(target, sig);
+    });
+    const { engine, events } = makeEngine();
+    await expect(engine.run(task())).rejects.toThrow(/cleanup failed: kill EIO/);
+    expect(checkStream(events).at(-1)).toBe("run.failed");
+    expect(terminal(events).reason).toBe("cleanup failed: kill EIO");
+    try {
+      await vi.waitFor(() => expect(gone(pid(2))).toBe(true), { timeout: 2000 });
+      expect(gone(pid(1))).toBe(false); // 注入失败的那个组确实没被结束
+    } finally {
+      kill(-pg(1), "SIGKILL");
+    }
+  }, 10_000);
+
+  // 返修 2 小问题 2：等 agent 停下超过清理时限，进程组也已结束
+  it("等 agent 停下超过 5 秒清理时限：run.failed 带超时原因，进程组仍被结束", async () => {
+    const s = await serve([{ kind: "toolCall", name: "bash", args: { command: BG }, id: "call_1" }, { kind: "text", chunks: ["done"] }]);
+    writeModels(s.baseUrl);
+    vi.spyOn(Agent.prototype, "waitForIdle").mockImplementation(() => new Promise<void>(() => {}));
+    const { engine, events } = makeEngine();
+    await expect(engine.run(task())).rejects.toThrow(/timed out/);
+    expect(terminal(events).reason).toMatch(/^cleanup failed: timed out/);
+    await vi.waitFor(() => expect(gone(bgPid())).toBe(true), { timeout: 2000 });
+  }, 15_000);
+
   it("模型最终失败：同样被结束", async () => {
     const s = await serve([{ kind: "toolCall", name: "bash", args: { command: BG }, id: "call_1" }, { kind: "error", status: 401 }]);
     writeModels(s.baseUrl);

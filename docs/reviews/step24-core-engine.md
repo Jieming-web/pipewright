@@ -145,6 +145,9 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 | 15.（返修 1，对应第 3 行）`extraTools?` 保留不动 | — | 确认人：作者（2026-11-29："extraTools 保留，#19 决定后再处理"） | 无 |
 | 16.（返修 1，新）bash 启动过的进程组在运行结束时全部 `SIGKILL`：bash 工具把每个子进程的 pgid 记进本次运行的集合，`CoreEngine` 清理在 `waitForIdle` 之后、关闭录制之前逐个 `process.kill(-pgid, "SIGKILL")`（ESRCH 跳过），在终止事件之前、清理时限之内；契约 tools.md 1.2、engine.md「工具进程」已先改。原 T24-2 行为（与 pi 一致：正常结束的命令留下的 `&` 子进程不结束）作废 | 背景进程会在运行结束后继续占用资源、改动工作区 | 确认人：作者（2026-11-29："运行结束时杀掉 bash 的整个进程组"） | `createBashTool(roots, processGroups?)` 多一个可选参数；`createCoreAgent` 多返回 `killProcessGroups()` |
 | 17.（返修 1，对应第 4 行）t1-real-run：作者选 B（"按你的建议选 B"：脚本以 `--tools bash` 启动 runner、取消跳过，完整工具集在 T24-10 恢复）。**未执行，停下来问作者**：只改启动参数后 13 个用例中 6 个失败，原因不是工具名而是这套只读验收依赖 read/grep 真正执行（如 `expected 'Tool grep not found' to match /^\w+\.py:\d+: def /m`、`expected [] to deeply equal [ { toolName: 'read', … } ]`、`expected [ { toolName: 'bash', … } ] to deeply equal []`）；若把脚本的 `TOOLS` 也改成 bash，还有 28 个单元用例（`tests/unit/t1-real-run.test.ts` 的 `toolDecision` 路径拦截与工具清单）失败，需要重新规定"只读"在只有 bash 时怎么保证 | 见左 | 提议人：T24-2 实现子 agent；确认人：待作者确认（选项见 task-2-report 返修 1） | 跳过仍在，代码未改 |
+| 18.（返修 2，取代第 4、17 行与此前"13 个全部恢复"的做法）t1-real-run：`scripts/t1-real-run.ts` 以 `--tools bash` 启动 runner（新常量 `RUNNER_TOOLS`，拦截与提示词仍按 `TOOLS` = read/grep）；能通过的 7 个用例恢复运行，依赖 read/grep 真正执行的 6 个用 `itNeedsReadSearch` 跳过，用例名前缀写明"等 T24-4/T24-5 加回 read/search 后恢复"；T24-5 验收要求跳过数为 0 | 6 个用例需要真实的 read/grep。证据：返修 1 只改启动参数时 `Tests 6 failed \| 7 passed (13)`（第 17 行列出的断言） | 提议人：AI（T24-2 实现子 agent）；确认人：作者（2026-11-29："t1-real-run 选 b：- 启动参数改为 --tools bash，恢复能通过的 7 个；依赖 read/grep 的 6 个继续跳过，跳过原因写明"等 T24-4/T24-5 加回 read/search 后恢复"。- T24-5 验收增加一条：t1-real-run 跳过数为 0。"） | 跳过数从 13 降到 6 |
+| 19.（返修 2，修改第 16 行）结束进程组改为：每个组都尝试，其他错误收集起来，全部试完再抛第一个；并移到 `agent.abort()` 之后、`waitForIdle()` 之前，等待超过 5 秒清理时限时也已执行（契约 engine.md「工具进程」、tools.md 1.2 已先改） | 原来遇到第一个错误就停，后面的组不会被结束；原来放在等待之后，等待超时就不执行 | 确认人：作者（2026-11-29："1. 修：先对所有进程组逐个尝试终止，收集错误，全部尝试完再抛出第一个错误"；"2. 修：杀进程组移到等待 agent 停止之前，或放进不受清理时限影响的 finally，保证超时时也会执行"） | 无 |
+| 20.（返修 2，新）EPERM 与 ESRCH 一样视为"该组已结束"，不算清理失败 | 移到等待之前后，用例「正在运行的延迟 marker 工具被取消」失败：`cleanup failed: kill EPERM`。macOS 对刚被整组 SIGKILL、成员还是僵尸进程的组返回 EPERM。实测：整组 SIGKILL 后 1 ms 再杀，20 次中 11 次 EPERM、9 次 ESRCH，5 ms 后 20 次全是 ESRCH。EPERM 的另一种可能是 pgid 已被别的用户复用，这时本来也不该杀 | 提议人：AI（T24-2 实现子 agent）；确认人：待作者确认 | 注入失败的用例改用 EIO |
 
 ## T24-2.4 偏离 pi 默认行为的工具设计（关卡 G 预测登记文件尚未建立，一律标"未验证"）
 
@@ -171,4 +174,4 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - `resolveInRoots` 只做字面检查（代码里有 `shortcut:` 注释），T24-4 文件工具接入前补符号链接与硬链接。
 - `loadModel` 不读 `!command` 密钥、headers、thinkingLevelMap、inputLimits、promptCache（`shortcut:` 注释），现有配置都没用到。
 - `scripts/t1-usage.ts` 按助手 `message_end` 数模型请求，T24-2 起被重试的失败尝试只有 `model_request_retry`、没有 `message_end`，所以它会少数这些尝试；用它统计 T24-S 的数据前要补上。
-- （返修 1）进程组集合不跟踪组何时全部退出：运行期间 pgid 被系统复用时，清理可能误杀无关进程组（`shortcut:` 注释）；在运行时长内概率极低。
+- （返修 1）进程组集合不跟踪组何时全部退出：运行期间 pgid 被系统复用时，清理可能误杀无关进程组（`shortcut:` 注释）；在运行时长内概率极低。（返修 2：维持为已知限制，作者 2026-11-29："3. 不修，维持已知限制。"）

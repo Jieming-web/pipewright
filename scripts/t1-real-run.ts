@@ -22,6 +22,8 @@ const FIXTURES = join(ROOT, "tests/fixtures");
 /** 声明给模型（runner --tools）并由拦截放行的工具；提示词与拒绝理由都由它生成 */
 export const TOOLS = ["read", "grep"] as const;
 const TOOL_LIST = TOOLS.join("、");
+/** T24-2 起 runner 只有 bash（作者 2026-11-29 选 b）：先以 --tools bash 启动；read/grep 在 T24-4/T24-5 加回后改回 TOOLS，完整工具集在 T24-10 恢复 */
+const RUNNER_TOOLS = "bash";
 const STEPS = "先用工具查看需要的文件，确认后再作答；最终回答只输出 JSON 数组，不要用代码块包裹，不要加任何解释文字。";
 const EXAMPLE = '[{"path":"example.py","line":12}]'; // 样例中没有 example.py：示例不含真实答案
 
@@ -245,7 +247,7 @@ export async function runQuestion(q: Question, o: RunOptions): Promise<QuestionR
     const contextFiles = await readRules(gitDir);
     for (const d of ["sessions", "tmp"]) mkdirSync(join(root, d));
     runner = spawnRunner({
-      args: ["--import", "tsx", MAIN, "--port", "0", "--models", resolve(o.modelsPath), "--workdir", r.workDir, "--sessions-root", join(root, "sessions"), "--record-pi-events", r.recordFile, "--tools", TOOLS.join(","), "--thinking", o.thinking ?? DEFAULT_THINKING],
+      args: ["--import", "tsx", MAIN, "--port", "0", "--models", resolve(o.modelsPath), "--workdir", r.workDir, "--sessions-root", join(root, "sessions"), "--record-pi-events", r.recordFile, "--tools", RUNNER_TOOLS, "--thinking", o.thinking ?? DEFAULT_THINKING],
       cwd: ROOT,
       // runner 的 scratchDir 建在 TMPDIR 下：指向本题临时目录，强杀后也由下面的 finally 一并删除
       env: runnerEnv(join(root, "tmp")),

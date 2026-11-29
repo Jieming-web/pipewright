@@ -5,15 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { groupAlive } from "../../packages/engine-client/src/index.js";
-import { TOOL_NAMES } from "../../packages/engine-runner/src/core-agent.js";
 import { runAll, runQuestion, type Report } from "../../scripts/t1-real-run.js";
 import { fakeModelsJson, startFakeOpenAIServer, type FakeOpenAIServer, type ScriptedTurn } from "../helpers/fake-openai-server.js";
 import { fifoReader, fillFifo, writerOpened } from "../helpers/fifo.js";
 
 // 10A2：只用假模型跑通只读验收脚本；10B/10C 换真实模型时原样运行
-// T24-2：runner 只剩 bash，脚本的 --tools read,grep 会被拒绝启动；read、grep 在 T24-4/5 接入后这些用例自动恢复（T1 第 3、4 条的回归在 T24-3/T24-10）
-const T1_TOOLS_READY = ["read", "grep"].every((t) => (TOOL_NAMES as string[]).includes(t));
-const describeT1 = T1_TOOLS_READY ? describe.sequential : describe.skip;
+// T24-2（作者 2026-11-29 选 b）：脚本以 --tools bash 启动 runner；依赖 read/grep 真正执行的 6 个用例跳过，T24-5 验收要求跳过数为 0
+const SKIP_REASON = "等 T24-4/T24-5 加回 read/search 后恢复";
+const itNeedsReadSearch = (name: string, fn: () => Promise<void>, timeout?: number) => it.skip(`[${SKIP_REASON}] ${name}`, fn, timeout);
 const REPO = join(import.meta.dirname, "../..");
 const SCRIPT = join(REPO, "scripts/t1-real-run.ts");
 const FX = join(REPO, "tests/fixtures");
@@ -79,8 +78,8 @@ const readThenAnswer = (q: Q, answer: string): ScriptedTurn[] => [
   { kind: "text", chunks: [answer] },
 ];
 
-describeT1("t1-real-run：五题隔离与证据", () => {
-  it("五题各用新 runner、内存会话与临时 git 副本；规则取自 main；引擎看不到答案、核对记录与其他题；报告可核对版本", async () => {
+describe.sequential("t1-real-run：五题隔离与证据", () => {
+  itNeedsReadSearch("五题各用新 runner、内存会话与临时 git 副本；规则取自 main；引擎看不到答案、核对记录与其他题；报告可核对版本", async () => {
     // 样例副本加一份 AGENTS.md，验证规则经 main 引用进入引擎（正式样例没有规则文件）
     mkdirSync(p("sample"));
     for (const f of readdirSync(join(FX, "sample-repo")).filter((f) => /\.(py|md)$/.test(f))) copyFileSync(join(FX, "sample-repo", f), p("sample", f));
@@ -182,8 +181,8 @@ describeT1("t1-real-run：五题隔离与证据", () => {
   }, 120_000);
 });
 
-describeT1("t1-real-run：CLI、判分分类与只读拦截", () => {
-  it("格式错误（带原因）与内容答错分开列出；未声明的 write 与 bash 得到 not found 且无副作用；越界 read 被拦截拒绝；未全对时退出非零", async () => {
+describe.sequential("t1-real-run：CLI、判分分类与只读拦截", () => {
+  itNeedsReadSearch("格式错误（带原因）与内容答错分开列出；未声明的 write 与 bash 得到 not found 且无副作用；越界 read 被拦截拒绝；未全对时退出非零", async () => {
     const [q1, q2, q3, q4, q5] = Qs as [Q, Q, Q, Q, Q];
     await fake([
       { kind: "text", chunks: ["```json\n" + JSON.stringify(q1.answers) + "\n```"] },
@@ -233,7 +232,7 @@ describeT1("t1-real-run：CLI、判分分类与只读拦截", () => {
     expect(leftovers()).toEqual([]);
   }, 120_000);
 
-  it("--max-tool-calls：越限的题单列为超出上限（不判分、不算服务故障），其余照常，退出 1", async () => {
+  itNeedsReadSearch("--max-tool-calls：越限的题单列为超出上限（不判分、不算服务故障），其余照常，退出 1", async () => {
     const rest = Qs.slice(0, -1);
     const q5 = Qs.at(-1)!;
     const bash = (id: string): ScriptedTurn => ({ kind: "toolCall", name: "bash", args: { command: "ls" }, id });
@@ -277,7 +276,7 @@ describeT1("t1-real-run：CLI、判分分类与只读拦截", () => {
   }, 20_000);
 });
 
-describeT1("t1-real-run：思考开启（--thinking）时判卷只读最终回答", () => {
+describe.sequential("t1-real-run：思考开启（--thinking）时判卷只读最终回答", () => {
   it("思考内容只在原始录制里：交给判卷的回答只有最终回答，报告不含思考；报告记录思考级别；请求开启思考", async () => {
     const MARK = "THINK-MARK-10a6";
     await fake(Qs.flatMap((q): ScriptedTurn[] => [
@@ -321,8 +320,8 @@ describeT1("t1-real-run：思考开启（--thinking）时判卷只读最终回�
   }, 120_000);
 });
 
-describeT1("t1-real-run：每题工具调用刹车（tool.started 与拦截共用计数，按 callId 去重）", () => {
-  it("已声明工具：一次 read 只计一次（上限 1 时放行）；越限的下一次 read 先取消再由拦截拒绝，请求数恰为上限 + 1，记为超出上限、不判分", async () => {
+describe.sequential("t1-real-run：每题工具调用刹车（tool.started 与拦截共用计数，按 callId 去重）", () => {
+  itNeedsReadSearch("已声明工具：一次 read 只计一次（上限 1 时放行）；越限的下一次 read 先取消再由拦截拒绝，请求数恰为上限 + 1，记为超出上限、不判分", async () => {
     const [q] = Qs as [Q];
     await fake([
       { kind: "toolCall", name: "read", args: { path: q.target.path }, id: "r0" },
@@ -344,7 +343,7 @@ describeT1("t1-real-run：每题工具调用刹车（tool.started 与拦截共�
     expect(leftovers()).toEqual([]);
   }, 30_000);
 
-  it("反复调用未声明的 bash：每次都计数；越限后 pi 已发出的下一个请求被取消中止，请求数恰为上限 + 2，越限后没有工具执行，记为超出上限而不是服务故障", async () => {
+  itNeedsReadSearch("反复调用未声明的 bash：每次都计数；越限后 pi 已发出的下一个请求被取消中止，请求数恰为上限 + 2，越限后没有工具执行，记为超出上限而不是服务故障", async () => {
     const bash = (i: number): ScriptedTurn => ({ kind: "toolCall", name: "bash", args: { command: `echo ${i}` }, id: `b${i}` });
     await fake([bash(1), bash(2), bash(3), { kind: "hang" }]);
     const r = await runQuestion(Qs[0]!, opts({ maxToolCalls: 2 }));
@@ -362,8 +361,8 @@ describeT1("t1-real-run：每题工具调用刹车（tool.started 与拦截共�
   }, 30_000);
 });
 
-describeT1("t1-real-run：grep 接入（真实 pi grep 与 PATH 上的 rg）", () => {
-  it("副本内 grep 带行号；工作目录没有可搜到的 git 元数据；glob 不扩大范围；越界 path 被拦截拒绝", async () => {
+describe.sequential("t1-real-run：grep 接入（真实 pi grep 与 PATH 上的 rg）", () => {
+  itNeedsReadSearch("副本内 grep 带行号；工作目录没有可搜到的 git 元数据；glob 不扩大范围；越界 path 被拦截拒绝", async () => {
     const [q] = Qs as [Q];
     const grep = (args: object, id: string): ScriptedTurn => ({ kind: "toolCall", name: "grep", args, id });
     await fake([
@@ -389,7 +388,7 @@ describeT1("t1-real-run：grep 接入（真实 pi grep 与 PATH 上的 rg）", (
   }, 30_000);
 });
 
-describeT1("t1-real-run：超时与停止时限", () => {
+describe.sequential("t1-real-run：超时与停止时限", () => {
   it("单题超时：取消并记为服务故障，runner 正常收尾以 0 退出", async () => {
     await fake([{ kind: "text", chunks: Array.from({ length: 20 }, (_, i) => `t${i} `), chunkDelayMs: 200 }]);
     const r = await runQuestion(Qs[0]!, opts({ questionTimeoutMs: 2500 }));

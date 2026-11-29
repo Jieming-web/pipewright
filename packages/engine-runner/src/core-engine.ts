@@ -72,9 +72,9 @@ export class CoreEngine {
               for (const step of [
                 () => coordinator.cancelAll("cancelled"),
                 () => abort.abort(),
-                () => agent?.abort(), // 中止模型请求与工具（bash 整组 SIGKILL）
-                () => agent?.waitForIdle(), // 等 agent_end 的监听器跑完，之后不会再有事件，也不会再启动工具
-                () => killProcessGroups?.(), // 工具留下的后台进程（tools.md 1.2 后台进程）
+                () => agent?.abort(), // 中止模型请求与工具（bash 整组 SIGKILL）；之后 core 不再执行新的工具调用
+                () => killProcessGroups?.(), // 工具留下的后台进程（tools.md 1.2）；放在等待之前，等待超时也已执行
+                () => agent?.waitForIdle(), // 等 agent_end 的监听器跑完，之后不会再有事件
                 () => recorder?.close(),
               ])
                 try {
