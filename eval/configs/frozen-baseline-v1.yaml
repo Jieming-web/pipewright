@@ -1,0 +1,34 @@
+# 冻结的对照组配置（T2 验收 6 说明「基线冻结」；作者 2026-11-28："基线要冻结：pi 的版本、模型版本、温度、题目列表、
+# 轮数上限都要固定下来，写进配置文件，以后所有对照组都用同一份。"）
+# 本文件是记录，不被评测框架读取；eval/tests/test_frozen_baseline.py 核对下面的值与实际文件一致，防止漂移。
+# 改动任何一项都是新版本：另建 frozen-baseline-v2.yaml，不改本文件。
+
+engine:
+  pi_coding_agent: 1.5.1          # 测试核对根 package.json（T24 后 engine-runner 不再依赖它，只在 code_commit 处锁定）
+  code_commit: 9907ab694cef4df453767af6d4cbaf730901e8ca  # 仅记录、不核对：runner 与评测框架代码最后一次改动；对照组须在这个提交上运行
+
+model:
+  provider: qwen-api
+  id: qwen3.6-35b-a3b             # 百炼北京；id 不带快照日期，百炼若静默更新权重无法从这里看出（报告注明）
+  thinking: low
+  sampling: {temperature: 1.0, top_p: 0.95}   # 由模型代理写进每个请求
+
+limits:
+  max_tool_calls: 100
+  task_timeout_s: 1800
+
+config:
+  path: eval/configs/qwen3.6.yaml
+  config_hash: b20c5698d622136a0f2a92a1e6f842b07fda44e6e78a2c010144dadf31a7e94e  # forgepilot_eval.config.config_hash，含提示词 swe-v1.txt；
+  # 改 qwen3.6.yaml 或 swe-v1.txt 会让测试失败，这是有意的：新配置另建文件，不要改这里的值
+
+tasksets:
+  dev-v1:
+    path: eval/tasksets/dev-v1.json
+    sha256: e9c3137d9918687ebc6553b9efbf576ed19198f9ea2393443c959b040c63e002
+    repeats: 1
+  dev-noise11:                    # 噪声底：dev-v1 每个仓库 1 题；与 dev-v1 那 1 次合起来共 3 次
+    path: eval/tasksets/dev-noise11-v1.json
+    sha256: 87fa0302a4fe753cf1a679c4f298618fbd723a39084aa1be8b5488be3e94c406
+    repeats: 2                    # repeats 仅记录、不核对
+    note: 11 题难度 5/5/1（<15 分钟 / 15 分钟–1 小时 / 1–4 小时），比 dev-v1 全集 10/19/1 偏易；噪声底只代表这 11 题

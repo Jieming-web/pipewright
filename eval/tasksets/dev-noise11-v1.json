@@ -1,0 +1,117 @@
+{
+  "name": "dev-noise11",
+  "version": 1,
+  "dataset": "SWE-bench/SWE-bench_Verified",
+  "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+  "seed": 20261129,
+  "created": "2026-11-29T00:00:00+00:00",
+  "selection": {
+    "method": "subset of dev-v1, stratified by repo (stratified_sample, one per repo)",
+    "n": 11,
+    "source": {
+      "path": "eval/tasksets/dev-v1.json",
+      "sha256": "e9c3137d9918687ebc6553b9efbf576ed19198f9ea2393443c959b040c63e002"
+    }
+  },
+  "precheck": {
+    "inherited_from": "dev-v1",
+    "passed": [
+      "astropy__astropy-13579",
+      "django__django-16899",
+      "matplotlib__matplotlib-24637",
+      "mwaskom__seaborn-3069",
+      "pallets__flask-5014",
+      "pydata__xarray-6461",
+      "pylint-dev__pylint-6528",
+      "pytest-dev__pytest-7982",
+      "scikit-learn__scikit-learn-14141",
+      "sphinx-doc__sphinx-9602",
+      "sympy__sympy-21930"
+    ],
+    "excluded": []
+  },
+  "instance_ids": [
+    "astropy__astropy-13579",
+    "django__django-16899",
+    "matplotlib__matplotlib-24637",
+    "mwaskom__seaborn-3069",
+    "pallets__flask-5014",
+    "pydata__xarray-6461",
+    "pylint-dev__pylint-6528",
+    "pytest-dev__pytest-7982",
+    "scikit-learn__scikit-learn-14141",
+    "sphinx-doc__sphinx-9602",
+    "sympy__sympy-21930"
+  ],
+  "images": {
+    "astropy__astropy-13579": {
+      "linux-x64": "swebench/sweb.eval.x86_64.astropy_1776_astropy-13579@sha256:f3dc11a37649430d6a7a3aac4858477db8f19d9a941f056f875e8e566066ffe3"
+    },
+    "django__django-16899": {
+      "linux-x64": "swebench/sweb.eval.x86_64.django_1776_django-16899@sha256:1830dd6cc4c0e0d22b0e1a937c397d7d94c2b7854fe15aefdac28df8548e19f0"
+    },
+    "matplotlib__matplotlib-24637": {
+      "linux-x64": "swebench/sweb.eval.x86_64.matplotlib_1776_matplotlib-24637@sha256:bb2ad4cfe0a3f605f875a0f65c4f110cefecde547dd9a1edb3d1c992f4ac8698"
+    },
+    "mwaskom__seaborn-3069": {
+      "linux-x64": "swebench/sweb.eval.x86_64.mwaskom_1776_seaborn-3069@sha256:10f78850ebb5de5a4bdb70099159131fa819601dc885955d7be6f1009b23b4ea"
+    },
+    "pallets__flask-5014": {
+      "linux-x64": "swebench/sweb.eval.x86_64.pallets_1776_flask-5014@sha256:bde4fbdafa36141d4396944da88ec37aabdef612ed36920090675bccd0ca5d72"
+    },
+    "pydata__xarray-6461": {
+      "linux-x64": "swebench/sweb.eval.x86_64.pydata_1776_xarray-6461@sha256:88efae745c9629cc34677c9ff042a8a488c97aae47b915799c4efad2ab603632"
+    },
+    "pylint-dev__pylint-6528": {
+      "linux-x64": "swebench/sweb.eval.x86_64.pylint-dev_1776_pylint-6528@sha256:47e14a7e2b6d5f6d24ab4632ac11bd1493ab57030a8c6becdc3083c7574d0604"
+    },
+    "pytest-dev__pytest-7982": {
+      "linux-x64": "swebench/sweb.eval.x86_64.pytest-dev_1776_pytest-7982@sha256:1b6cd660102de29c36d28954eb2f6158b93d11b855a9bbfc577a55eb67a8f375"
+    },
+    "scikit-learn__scikit-learn-14141": {
+      "linux-x64": "swebench/sweb.eval.x86_64.scikit-learn_1776_scikit-learn-14141@sha256:c0f6a733154dad51cb8f617ca2ea09d095a6f56a1576740c2d43f9020294f2e0"
+    },
+    "sphinx-doc__sphinx-9602": {
+      "linux-x64": "swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-9602@sha256:6e74f436abd59301ea0f4c01560fb3dc23a0c7d1c38cc14e24609401e172a3cb"
+    },
+    "sympy__sympy-21930": {
+      "linux-x64": "swebench/sweb.eval.x86_64.sympy_1776_sympy-21930@sha256:ac9b1c65d632e5a3d1af240db144ff27ed9a70b5507705d50480ede6899125d1"
+    }
+  },
+  "probe_blobs": {
+    "astropy__astropy-13579": [
+      "773663f6ec4e49e8d89e1590d464505a267695e9"
+    ],
+    "django__django-16899": [
+      "2c90dedc3129a54b77195c88634ef79c4e7b6f9f"
+    ],
+    "matplotlib__matplotlib-24637": [
+      "c295c42634b2b112729b1ee937efd65c0e71fb3c"
+    ],
+    "mwaskom__seaborn-3069": [
+      "bfe612a1f51497cc5940b134df70a5fad6608572"
+    ],
+    "pallets__flask-5014": [
+      "1aa825622d5315668b76955d19d1b5d399791c4e"
+    ],
+    "pydata__xarray-6461": [
+      "1834622d96eba154e8533aab7182d1d15052eab4"
+    ],
+    "pylint-dev__pylint-6528": [
+      "5cacc0371e12b6c698f125e58fdf63a249fdfe02",
+      "c76e8770faed145cc4007df66493d98b73e18721"
+    ],
+    "pytest-dev__pytest-7982": [
+      "b96cba069829d9004d56f620179a1d8fb3b6d661"
+    ],
+    "scikit-learn__scikit-learn-14141": [
+      "ecba9ec68bea50d16e9d88cbb83e7e53564fed0c"
+    ],
+    "sphinx-doc__sphinx-9602": [
+      "ee93edfce7bfbad2462c5f201dddff06ed0498b3"
+    ],
+    "sympy__sympy-21930": [
+      "c01bb76de2b21a4626261eeba0b736a1270cfec8"
+    ]
+  }
+}
