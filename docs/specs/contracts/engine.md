@@ -18,6 +18,7 @@
 | `intercept_decision` | `requestId, callId` + `Decision` | 回答 `intercept_request` |
 | `confirm_response` | `requestId, confirmId` + `Confirmation` | 回答 `confirm_request` |
 | `cancel` | `requestId` | 取消任务 |
+| `steer` | `requestId, text: string` | 插话：运行中把一条用户消息交给引擎，在下一次模型请求前进入上下文，见 2.5（T24-3） |
 
 ### 1.2 runner → caller（`RunnerMessage`）
 
@@ -43,7 +44,7 @@
 
 ### 1.4 requestId 与配对规则
 
-- `requestId` 只存在于 caller → runner 的消息（`start_task`、`intercept_decision`、`confirm_response`、`cancel`），是调用方给**这条消息**起的 id，在一个连接内唯一。
+- `requestId` 只存在于 caller → runner 的消息（`start_task`、`intercept_decision`、`confirm_response`、`cancel`、`steer`），是调用方给**这条消息**起的 id，在一个连接内唯一。
 - runner 在 `accepted` 和任何针对该消息的 `error` 中回显它。例如迟到的决定得到 `stale_response`，其 `requestId` 就是那条迟到决定自己的 id。
 - 决定与请求的配对用 `callId`；确认与请求的配对用 `confirmId`。`ProtocolError` 不另带 `callId`/`confirmId`。
 - runner 回显 `requestId` 的真实行为由 T1-9A 实现并测试；本契约的 schema 测试只校验消息形状。
@@ -75,7 +76,7 @@
 ### 2.3 取消与终止
 
 - `cancel` 幂等；`idle` 时无操作。终止前的有效取消使任务进入 `stopping`；终止结果一旦选定就不被覆盖。唯一例外：会话创建完成前收到的取消，如果随后加载器或会话创建失败，结果改为带原因的 `run.failed`（第一事件规则，见 2.1；作者 2026-11-23 决定）。诊断文件打开等待期间收到的取消不属于这个例外：等待立即结束、不再创建会话，按 `run.cancelled` 收尾（见 2.1）。
-- 清理过程中不再发布进度事件，唯一的例外是 `model.request.finished`（被中止的请求在清理中才结束），它一定在终止事件之前发出；runner 被强杀时，正在进行的请求不会有这个事件。最终只发布一种终止事件（`run.settled` / `run.failed` / `run.cancelled`，见 `agent-events.md`）。
+- 清理过程中不再发布进度事件，例外有两个，都一定在终止事件之前发出：`model.request.finished`（被中止的请求在清理中才结束）；`steer.undelivered`（插话送达报告，取消时同样发出，见 2.5；作者 2026-11-29："问题 2 发（作为契约 2.3 的第二个例外，在终止事件之前发出）"）。runner 被强杀时，正在进行的请求不会有这个事件。最终只发布一种终止事件（`run.settled` / `run.failed` / `run.cancelled`，见 `agent-events.md`）。
 - 错误完成与取消竞态时，取引擎串行观察到的第一个终止原因。内部清理失败改为 `run.failed`。
 - 收到终止后，runner 关闭连接与监听并退出。
 - 无客户端连接，或连接后一直未启动，默认 30 秒空闲超时退出。客户端断线触发取消和退出，不等待重连。
@@ -84,6 +85,17 @@
 
 协议校验错误用 `error` 消息；已接受任务的运行异常用 `run.failed` 事件。原始引擎事件录制（pi-agent-core 事件与本项目重试层的 `model_request_retry`，见 `agent-events.md` 2.1）只写 runner 本地诊断文件，不进入协议。
 
+### 2.5 插话（`steer`，T24-3）
+
+- **何时接受**：从 `run.started` 发布起，到运行结束的清理中 core 已停下（`prompt()` 已返回、`agent_end` 监听器已跑完）、runner 开始给出送达报告为止。自然结束后、清理中到达的插话也会被接受，并被报告为 `queued`。接受时 runner 调用 pi-agent-core 的 `agent.steer({role:"user", content:text, timestamp})`，不回任何确认消息。
+- **拒绝**（都带该条 `steer` 的 `requestId`，任务不受影响）：runner `idle`（还没有 `start_task` 被接受）或任务已接受但 `run.started` 尚未发布 → `error{code:"not_running"}`（决定 #7：空闲时不当作新任务）；送达报告已给出（清理后段）或 runner 已 `finished` → `error{code:"run_finished"}`。拒绝 `steer` 不关闭连接（与 `start_task` 的 `run_finished` 不同；任务结束后 runner 本来就会关闭连接）。网页如何提示这两个错误码由 T26 实现。
+- **进入上下文**：每条插话是一条独立的 `role:"user"` 消息，按 runner 收到的顺序进入上下文，不拼接。`steeringMode` 为 `"all"`（决定 #8）：同一取出点之前到达的插话在同一次请求里一起送出。具体在哪次请求出现由 core 决定（`docs/plans/2026-11-29-T24-analysis/steer-state-machine.md` 第 2 节）：工具执行或模型回复期间到达的，在这一回合结束后的下一次请求里；最后一轮纯文本回复期间到达的，core 会多跑一轮把它送出。
+- **送达三分类**（作者 2026-11-29："送达定义统一为三类，每条插话恰好属于其一"）：这里的"请求"指 runner 交给模型层的一次模型请求（含本项目重试层的重试，算同一次；已中止的请求也算），"得到回应"指这次请求最终的助手回复（重试之后）`stopReason` 不是 `error`/`aborted`。每条被接受的插话恰好属于下面一类：
+  - **已送达**：出现在某次请求中，且该请求得到回应；
+  - **未送达-`queued`**：从未进入任何请求（例如在 core 最后一次取队列之后才到达、模型回复出错或被中止时还在队列里）；
+  - **未送达-`no_response`**：进入过请求，但带着它的请求都没有得到回应（例如它所在的请求被取消或出错）。
+- **送达报告**：清理中 core 停下后（自然结束、模型失败、取消都一样），runner 停止接受插话、清空 core 的插话队列（之后不会拼进别的任务），并在终止事件之前为每个非空的类别发一条进度事件 `steer.undelivered{texts, reason}`（`agent-events.md`）：先 `queued` 后 `no_response`；两条的 `texts` 无交集，并集等于全部未送达的插话；已送达的不报告。runner 不为未送达的插话自动续跑（决定 #6，不调用 `continue()`）。清理失败或超时（`run.failed` 带清理原因）时可能没有这条报告。
+
 ## 3. 错误与状态语义
 
 | 情况 | 返回 | 调用方应如何处理 |
@@ -91,6 +103,8 @@
 | 消息非法 JSON、缺字段、类型/路径/决策不合法 | `error{code:"invalid_message"}`，`requestId` 可缺 | 修正后重发；未启动时仍为 `idle` |
 | 运行中再次 `start_task` | `error{requestId: 第二次的, code:"already_running"}` | 用 `requestId` 与首次启动区分；原任务不受影响 |
 | 任务结束后再启动 | `error{code:"run_finished"}` 并关闭 | 启动新 runner |
+| 运行前（`idle` 或 `run.started` 之前）收到 `steer` | `error{code:"not_running"}`，不关闭 | 插话没有被接受；作为新任务发送或等运行开始（T26） |
+| 送达报告已给出（清理后段）或 `finished` 后收到 `steer` | `error{code:"run_finished"}`，不关闭 | 插话没有被接受；作为新任务发送（T26） |
 | `policy`、`resume` 或 `sessionDir` | `error{code:"not_implemented"}` | 尚不支持，改用 `callback` 且不带 `resume`、`sessionDir` |
 | 迟到/重复/不匹配的决定或确认 | `error{code:"stale_response"}` | 忽略，已完成的决定不变 |
 | runner 内部错误（非任务失败） | `error{code:"internal"}`（保留：T1 的 runner 还没有发出它的路径，见实现说明「T1 收尾」整体审查 M6） | 视为不可恢复，重启 runner |
@@ -169,4 +183,5 @@
 | 2026-11-25 | 措辞更正：第一事件规则中等待期间取消一句，「此时没有打开任何文件」改为「此时打开尚未完成」（取消后底层打开仍可能稍后完成） | 作者 2026-11-25（T2-1 返修） | 无（不改行为） |
 | 2026-11-25 | 2.3：清理过程中放行 `model.request.finished`（终止事件之前）；强杀时进行中的请求没有该事件 | 评测框架需求（T2-3） | T2 评测框架 |
 | 2026-11-25 | 新增传输「stdio 桥」：stdin/stdout 行与 WebSocket 帧一一对应，退出码约定（runner 退出码，强杀为 137，帧含换行为 2） | 评测框架需求（T2-4） | T2 评测框架 |
+| 2026-11-29 | 新增客户端消息 `steer`、错误码 `not_running`、2.5 插话（送达三分类与 `steer.undelivered` 报告）；2.3 清理中放行 `steer.undelivered` 作为第二个例外；`steer` 的 `run_finished` 不关闭连接 | 决定 #6/#7/#8（作者 2026-11-29）；T24-3 | engine-client（`steer(text)`）、T26 网页；Python 客户端不受影响（不发 `steer`） |
 | 2026-11-29 | 引擎改为 pi-agent-core（`RunSnapshot.engine.name` 为 `pi-agent-core`）：`sessionDir` 返回 `not_implemented`；`--tools` 改为本项目工具清单（T24-2 只有 bash，未给时全部激活）；模型请求重试改由本项目重试层实现（规则不变：最多 3 次、2/4/8 秒）；工具进程按进程组结束；不再依赖 `rg`、不设 `PI_OFFLINE`；诊断录制改为 core 事件 | 018（改接 pi-agent-core）；T24 计划 #14、#16；T24-2 | T24-S 评测、engine-client、T2 评测框架 |
