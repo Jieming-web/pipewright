@@ -23,6 +23,7 @@
 | 项 | 约定 |
 |---|---|
 | 名字 | `bash` |
+| 给模型的描述 | `Run a command with bash -c in <ToolRoots.write>. stdout and stderr are merged; output longer than 30000 characters keeps only the tail. The last line is the exit code, or why the command was stopped.` |
 | 参数 | `command: string`（必填）；`timeoutSec?: integer`，1 ≤ 值 ≤ 1200，缺省 300（#25）。不符合时由 core 的参数校验拒绝，命令不执行 |
 | 执行 | `bash -c <command>`，工作目录是 `ToolRoots.write`，stdin 为空；子进程单独成一个进程组 |
 | 环境变量 | 继承 runner 进程的环境，但去掉名字匹配 `/KEY\|TOKEN\|SECRET\|PASSWORD\|CREDENTIAL/i` 的变量；不用白名单（#24） |
@@ -31,7 +32,7 @@
 | 失败 | 退出码非 0：按 `failed` 返回，文本照样带输出与 `exit code: <n>` 末行；被信号结束时末行为 `exit code: <信号名>` |
 | 超时 | 到时向整个进程组发 `SIGKILL`，按 `failed` 返回，末行 `timed out after <秒> s; process group killed` |
 | 中止 | 运行被中止（取消、清理）时同样向整个进程组发 `SIGKILL`，按 `failed` 返回，末行 `aborted; process group killed` |
-| 后台进程 | 命令正常结束后，留在后台的子进程不被结束（与 pi 一致）；runner 被强杀时可能残留，由容器整体回收 |
+| 后台进程 | 命令正常结束后，留在后台的子进程（`&`）先不结束；**运行结束时**（自然结束、失败、取消、runner 清理）runner 向本次运行中 bash 启动过的每个进程组发 `SIGKILL`，在终止事件之前、清理时限之内完成（作者 2026-11-29："运行结束时杀掉 bash 的整个进程组"）。runner 被强杀时可能残留，由容器整体回收 |
 | 风险 | **高**：可执行任意命令，可读写 `ToolRoots` 之外的任何路径 |
 | 可见性 | bash 能看到什么只能靠容器限定，`ToolRoots` 管不住它（hostile-set.md 第 5 节） |
 | 重放 | `replay: "never"`：恢复会话时不得重放 |
@@ -73,3 +74,4 @@
 | 日期 | 变更 | 关联决策 | 受影响的调用方 |
 |---|---|---|---|
 | 2026-11-29 | 初版：公共约定（`ToolRoots`、三态）与 bash | T24-2；#12、#24、#25（作者 2026-11-29："T24-2 的几项都按你的建议"） | engine-runner、T24-4/5（追加工具）、T24-S 评测 |
+| 2026-11-29 | bash：运行结束时结束本次运行启动过的全部进程组（含已正常退出、留下后台子进程的命令）；工具描述的末行说明改为"退出码或命令被停止的原因" | 作者 2026-11-29（T24-2 返修 1） | engine-runner、T24-S 评测 |
