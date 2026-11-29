@@ -17,10 +17,10 @@ function requestFinished(m: Obj): ProgressEvent[] {
 }
 
 /**
- * 把 pi 原始事件转成进度事件。只读 text_delta 的 delta 与 message_end 的消息内容，
+ * 把 core 原始事件（含重试层的 model_request_retry）转成进度事件。只读 text_delta 的 delta 与 message_end 的消息内容，
  * 不读会继续变化的 partial。不产生终止事件；未知或畸形事件返回 []。
  */
-export function convertPiEvent(raw: unknown): ProgressEvent[] {
+export function convertCoreEvent(raw: unknown): ProgressEvent[] {
   if (!isObj(raw)) return [];
   switch (raw.type) {
     case "message_update": {
@@ -38,6 +38,8 @@ export function convertPiEvent(raw: unknown): ProgressEvent[] {
         .join("");
       return text === "" ? done : [...done, { type: "message.completed", role: "assistant", text }];
     }
+    case "model_request_retry": // 重试层报告的失败尝试（model-request-retry.ts）
+      return isObj(raw.message) ? requestFinished(raw.message) : [];
     case "tool_execution_start":
       if (typeof raw.toolCallId !== "string" || typeof raw.toolName !== "string") return [];
       return [{ type: "tool.started", callId: raw.toolCallId, toolName: raw.toolName, input: raw.args ?? null }];

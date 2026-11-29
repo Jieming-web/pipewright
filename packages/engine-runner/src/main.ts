@@ -1,9 +1,6 @@
 import { parseArgs } from "node:util";
-import { PI_BUILTIN_TOOLS, PI_THINKING_LEVELS, type ThinkingLevel } from "./pi-session.js";
+import { THINKING_LEVELS, TOOL_NAMES, type ThinkingLevel } from "./core-agent.js";
 import { startRunnerServer } from "./runner-server.js";
-
-// engine.md 外部程序与离线：缺 rg 等工具时 pi 不得联网下载（否则写到 ~/.pi/agent/bin）
-process.env.PI_OFFLINE = "1";
 
 // stdout 只给启动者一行 RUNNER_LISTENING <port>；其余诊断一律写 stderr
 function fail(message: string, code = 2): never {
@@ -30,12 +27,12 @@ const int = (name: string) => {
   return Number.isInteger(n) && n >= 0 ? n : fail(`--${name} must be a non-negative integer`);
 };
 
-// 只接受内置工具的确切名字：通配、+/-、mcp__ 会改变 pi 的选择语义，未知名会被 pi 静默忽略
+// 只接受工具清单（tools.md）里的确切名字，不认通配、+/-、mcp__
 const tools = values.tools?.split(",");
-if (tools?.some((t) => !PI_BUILTIN_TOOLS.includes(t))) fail(`--tools must be a comma-separated list of pi built-in tools (${PI_BUILTIN_TOOLS.join(", ")}), got ${JSON.stringify(values.tools)}`);
+if (tools?.some((t) => !(TOOL_NAMES as string[]).includes(t))) fail(`--tools must be a comma-separated list of tools (${TOOL_NAMES.join(", ")}), got ${JSON.stringify(values.tools)}`);
 
 const thinking = values.thinking as ThinkingLevel | undefined;
-if (thinking !== undefined && !PI_THINKING_LEVELS.includes(thinking)) fail(`--thinking must be one of ${PI_THINKING_LEVELS.join(", ")}, got ${JSON.stringify(thinking)}`);
+if (thinking !== undefined && !THINKING_LEVELS.includes(thinking)) fail(`--thinking must be one of ${THINKING_LEVELS.join(", ")}, got ${JSON.stringify(thinking)}`);
 
 const opts = {
   port: int("port") ?? 0,
@@ -53,5 +50,5 @@ const opts = {
 const server = await startRunnerServer(opts).catch((e: Error) => fail(`failed to listen: ${e.message}`, 1));
 process.stdout.write(`RUNNER_LISTENING ${server.port}\n`);
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => void server.close());
-// 退出码只反映清理结果；直接 exit，不等 pi 可能仍挂着的 prompt 让事件循环自然排空
+// 退出码只反映清理结果；直接 exit，不等可能仍挂着的 prompt 让事件循环自然排空
 process.exit((await server.done).ok ? 0 : 1);

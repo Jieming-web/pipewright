@@ -1,5 +1,7 @@
 # pi 原始事件样本
 
+> T24-2（2026-11-29）起 runner 改用 pi-agent-core，`scripts/record-pi-fixtures.ts` 改为录制 `../core-events/`；本目录的假模型样本不再重新生成，作为 pi-coding-agent 时期的记录保留（`t1-usage` 测试仍读它们），真实 API 样本照旧供转换器测试使用。
+
 这里的 `.jsonl` 全部是**真实 pi 输出**，没有手写事件。目前没有 synthetic 样本；以后若补手写的边界样本，文件名须带 `synthetic`，并在本文件单列说明。两类来源：
 - 假模型样本（下文到“脱敏规则”为止）：由 `scripts/record-pi-fixtures.ts` 经 SDK 录制。
 - 真实 API 样本 `real-qwen-api-*.jsonl`：从 Task 10B 一次真实运行中 runner 录下的原始事件选取、脱敏，见文末“真实 API 样本”。

@@ -491,37 +491,30 @@ describe.sequential("runner 进程：清理失败与超时（故障注入）", (
 
 const toolNames = (req: unknown) => (req as { tools?: { function: { name: string } }[] }).tools?.map((t) => t.function.name);
 const sysPrompt = (req: unknown) => String((req as { messages: { role: string; content: unknown }[] }).messages.find((m) => m.role === "system")?.content);
-const section = (text: string, name: string) => new RegExp(`<${name}>\\n([\\s\\S]*?)\\n</${name}>`).exec(text)?.[1];
-const toolMessages = (req: unknown) => (req as { messages: { role: string; content: unknown }[] }).messages.filter((m) => m.role === "tool").map((m) => String(m.content));
 
-describe.sequential("runner 进程：激活工具 --tools 与离线（engine.md 激活工具、外部程序与离线）", () => {
-  it("未给 --tools：沿用 pi 默认 read/bash/edit/write", async () => {
+describe.sequential("runner 进程：激活工具 --tools 与思考级别（engine.md 激活工具、思考级别）", () => {
+  it("未给 --tools：激活工具清单中的全部工具（T24-2 只有 bash）", async () => {
     const { launch, connect } = setup();
     const r = await launch([{ kind: "text", chunks: ["ok"] }]);
     const { client } = await connect(r);
     await client.start(task());
     expect(await client.waitForEnd()).toMatchObject({ type: "run.settled" });
-    expect(toolNames(r.s.requests[0])).toEqual(["read", "bash", "edit", "write"]);
+    expect(toolNames(r.s.requests[0])).toEqual(["bash"]);
     expect((await r.exit).code).toBe(0);
   }, T);
 
-  it("--tools read,grep：请求只声明这两个工具，系统提示 tools/rules 段随之变化、rules 段没有 bash 规则", async () => {
+  it("--tools bash：请求只声明 bash；系统提示词是固定短文本（#16），不随工具清单变化", async () => {
     const { launch, connect } = setup();
-    const r = await launch([{ kind: "text", chunks: ["ok"] }], ["--tools", "read,grep"]);
+    const r = await launch([{ kind: "text", chunks: ["ok"] }], ["--tools", "bash"]);
     const { client } = await connect(r);
     await client.start(task());
     expect(await client.waitForEnd()).toMatchObject({ type: "run.settled" });
-    expect(toolNames(r.s.requests[0])).toEqual(["read", "grep"]);
-    const sys = sysPrompt(r.s.requests[0]);
-    expect(section(sys, "tools")).toMatch(/^- read: .*\n- grep: /);
-    const rules = section(sys, "rules")!;
-    expect(rules).toBeDefined();
-    expect(rules).not.toMatch(/bash/i);
-    expect(rules).toContain("Use read to examine files");
+    expect(toolNames(r.s.requests[0])).toEqual(["bash"]);
+    expect(sysPrompt(r.s.requests[0])).toMatch(/^You are a coding agent working in the repository at .*\nUse the tools to inspect and change files; run commands with bash\. Read before you edit\.\nWhen the task is done, reply with a short summary of what you changed\.$/);
     expect((await r.exit).code).toBe(0);
   }, T);
 
-  it.each(["", "nope", "read,nope", "read,", "read,*", "*", "+read", "-bash", "mcp__x", "READ"])("--tools %j：不监听、非零退出、stderr 说明原因", async (tools) => {
+  it.each(["", "nope", "read", "bash,read", "bash,", "bash,*", "*", "+bash", "-bash", "mcp__x", "BASH"])("--tools %j：不监听、非零退出、stderr 说明原因", async (tools) => {
     const { p, groups, exits } = setup();
     const runner = spawnRunner({
       args: ["--import", "tsx", MAIN, "--port", "0", "--models", p("model/models.json"), "--workdir", p("work"), "--sessions-root", p("sessions"), `--tools=${tools}`], // = 形式：parseArgs 不会把 -bash 当成选项
@@ -535,7 +528,7 @@ describe.sequential("runner 进程：激活工具 --tools 与离线（engine.md 
   }, T);
 
   // 思考级别（engine.md 思考级别）：模型条目须 reasoning:true 加 qwen compat，否则 pi 把级别降为 off，测不出透传
-  it("--thinking low 透传为 pi 会话思考级别；未给时为 off", async () => {
+  it("--thinking low 透传为 core 的思考级别；未给时为 off", async () => {
     const { p, launch, connect } = setup();
     for (const [args, on] of [[["--thinking", "low"], true], [[], false]] as const) {
       const r = await launch([{ kind: "text", chunks: ["ok"] }], [...args]);
@@ -563,26 +556,7 @@ describe.sequential("runner 进程：激活工具 --tools 与离线（engine.md 
     expect((await runner.exit).code).not.toBe(0);
     expect(runner.stderr()).toMatch(/^runner: --thinking /m);
   }, T);
-
-  // PATH 是空目录（Linux 发行版的 rg 常在 /usr/bin，不能靠去掉 /opt/homebrew 模拟缺 rg）；runner 用 process.execPath 启动，不经 PATH 找 node。
-  // HOME 与 PI_CODING_AGENT_DIR 指向空目录：pi 若联网下载，会写到 agent 目录的 bin 下
-  it("缺 rg 时 grep 以错误结果返回，不下载、不写 HOME/.pi", async () => {
-    const { p, launch, connect } = setup();
-    for (const d of ["bin", "home", "agent"]) mkdirSync(p(d));
-    const r = await launch(
-      [{ kind: "toolCall", name: "grep", args: { pattern: "x" }, id: "g1" }, { kind: "text", chunks: ["done"] }],
-      ["--tools", "read,grep"],
-      { PATH: p("bin"), HOME: p("home"), PI_CODING_AGENT_DIR: p("agent") },
-    );
-    const { client } = await connect(r);
-    client.onIntercept(allow);
-    await client.start(task());
-    expect(await client.waitForEnd()).toMatchObject({ type: "run.settled" });
-    expect(toolMessages(r.s.requests[1])).toEqual([expect.stringMatching(/ripgrep \(rg\) is not available/)]);
-    expect(readdirSync(p("home"))).toEqual([]);
-    expect(readdirSync(p("agent"))).toEqual([]);
-    expect((await r.exit).code).toBe(0);
-  }, T);
+  // T24-2：原「缺 rg 时 grep 以错误结果返回」用例随 pi 内置 grep 一起删除；搜索工具对外部程序的要求在 T24-5 重新规定（engine.md 外部程序与离线）
 });
 
 describe.sequential("启动者：停止时限只从退出信号起算（engine.md 进程退出）", () => {

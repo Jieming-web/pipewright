@@ -1,7 +1,6 @@
 import { getEventListeners } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInterceptCoordinator } from "../../packages/engine-runner/src/intercept-coordinator.js";
-import { createInterceptExtension } from "../../packages/engine-runner/src/intercept-extension.js";
 import type { ConfirmResponse, InterceptDecision, RunnerMessage } from "../../packages/engine-protocol/src/index.js";
 
 const req = { callId: "c1", toolName: "bash", input: { command: "ls" } };
@@ -232,23 +231,4 @@ describe("清理、独立计时与重复 callId", () => {
   });
 });
 
-describe("createInterceptExtension", () => {
-  function handler(decide: Parameters<typeof createInterceptExtension>[0]) {
-    let h: ((e: unknown) => Promise<unknown>) | undefined;
-    createInterceptExtension(decide, new AbortController().signal)({ on: (n: string, f: never) => n === "tool_call" && (h = f) } as never);
-    return h!;
-  }
-  const ev = { toolCallId: "c1", toolName: "bash", input: { a: 1 } };
-
-  it("allow 返回 undefined，并传递 callId/toolName/input", async () => {
-    let got: unknown;
-    const h = handler(async (r) => ((got = r), { decision: "allow" }));
-    expect(await h(ev)).toBeUndefined();
-    expect(got).toEqual({ callId: "c1", toolName: "bash", input: { a: 1 } });
-  });
-
-  it("block 返回 {block:true, reason}", async () => {
-    const h = handler(async () => ({ decision: "block", reason: "no" }));
-    expect(await h(ev)).toEqual({ block: true, reason: "no" });
-  });
-});
+// T24-2：createInterceptExtension（pi 扩展）随 pi-coding-agent 删除；core 的 beforeToolCall 钩子由 core-engine.test.ts 的拦截用例覆盖

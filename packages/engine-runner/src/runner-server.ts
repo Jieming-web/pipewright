@@ -1,8 +1,8 @@
 import { parseClientMessage, type ProtocolError, type RunnerMessage } from "@forgepilot/engine-protocol";
 import { WebSocket, WebSocketServer } from "ws";
 import { createInterceptCoordinator } from "./intercept-coordinator.js";
-import { CLEANUP_LIMIT_MS, PiEngine } from "./pi-engine.js";
-import type { ThinkingLevel } from "./pi-session.js";
+import type { ThinkingLevel } from "./core-agent.js";
+import { CLEANUP_LIMIT_MS, CoreEngine } from "./core-engine.js";
 
 const TERMINAL = new Set(["run.settled", "run.failed", "run.cancelled"]);
 // 引擎自身清理限时之外的兜底：run/cancel 永不返回时 done 也必须 resolve。从 finish() 起算，会话创建很慢时的取消可能超过它而记 ok:false；残留进程由启动者按进程组清理（契约）
@@ -56,7 +56,7 @@ export async function startRunnerServer(opts: {
   let resolveDone!: (r: { ok: boolean }) => void;
   const done = new Promise<{ ok: boolean }>((r) => (resolveDone = r));
 
-  // 不抛错：发送失败说明客户端已断开，由 close 事件走取消路径（抛进 pi 的 _emit 会打断引擎）
+  // 不抛错：发送失败说明客户端已断开，由 close 事件走取消路径（抛进引擎的事件监听会打断引擎）
   const send = (m: RunnerMessage) => {
     try {
       if (client?.readyState === WebSocket.OPEN) client.send(JSON.stringify(m));
@@ -72,7 +72,7 @@ export async function startRunnerServer(opts: {
     interceptTimeoutMs: opts.interceptTimeoutMs ?? 30_000,
     confirmTimeoutMs: opts.confirmTimeoutMs ?? 600_000,
   });
-  const engine = new PiEngine({
+  const engine = new CoreEngine({
     modelsPath: opts.modelsPath,
     workDir: opts.workDir,
     sessionsRoot: opts.sessionsRoot,
@@ -123,6 +123,7 @@ export async function startRunnerServer(opts: {
         }
         if (state !== "idle") return error(m.requestId, "already_running", "a task is already running");
         if (m.interceptMode === "policy" || m.resume) return error(m.requestId, "not_implemented", "policy mode and resume are not supported in T1");
+        if (m.sessionDir !== undefined) return error(m.requestId, "not_implemented", "sessionDir is not supported until session storage (T25)");
         state = "running";
         clearTimeout(idle);
         send({ type: "accepted", requestId: m.requestId, sessionId: m.sessionId });

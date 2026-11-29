@@ -104,6 +104,18 @@ describe("checkPiPinned", () => {
     expect(problems({ extraFiles: { "vendor/pi/package.json": JSON.stringify({ name: PI }) } })).toContain("vendor");
   });
 
+  const FOUR = ["pi-coding-agent", "pi-agent-core", "pi-ai", "pi-mcp"].map((n) => `@earendil-works/${n}`);
+  it.each(FOUR)("T24 的四个包：%s 非确切版本失败、1.5.1 通过", (name) => {
+    expect(problems({ runnerDeps: { [PI]: "1.5.1", [name]: "^1.5.1" } })).toContain(name);
+    const lock = `lockfileVersion: '9.0'\nimporters:\n  packages/engine-runner:\n    dependencies:\n` +
+      [...new Set([PI, name])].map((n) => `      '${n}':\n        specifier: 1.5.1\n        version: 1.5.1\n`).join("");
+    expect(checkPiPinned(fixture({ runnerDeps: { [PI]: "1.5.1", [name]: "1.5.1" }, lockRaw: lock })).ok).toBe(true);
+  });
+
+  it.each(["packages/pi-agent-core", "packages/pi-ai", "packages/pi-mcp"])("报告 vendored 路径 %s（目录存在即报，不看包名）", (dir) => {
+    expect(problems({ extraFiles: { [`${dir}/README.md`]: "copy" } })).toContain(dir);
+  });
+
   it("锁文件 runner importer 缺 pi 条目失败", () => {
     const p = problems({ lockRaw: "lockfileVersion: '9.0'\nimporters:\n  packages/engine-runner:\n    dependencies: {}\n" });
     expect(p).toContain("pnpm-lock.yaml");

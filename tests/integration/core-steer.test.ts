@@ -1,8 +1,7 @@
 import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
-import type { Model } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import { afterEach, expect, it } from "vitest";
-import { startFakeOpenAIServer, type FakeOpenAIServer } from "../helpers/fake-openai-server.js";
+import { fakeModel, startFakeOpenAIServer, type FakeOpenAIServer } from "../helpers/fake-openai-server.js";
 
 // T24-1 spike：pi-agent-core 1.5.1 的 steer() 经真实 openai-completions 请求体送达（语义见 docs/plans/2026-11-29-T24-analysis/steer-state-machine.md 第 2 节 ToolExec 行）
 let server: FakeOpenAIServer | undefined;
@@ -16,11 +15,7 @@ it("steer message reaches the model request right after the in-flight tool call"
     { kind: "toolCall", name: "slow", args: {}, id: "c2" },
     { kind: "text", chunks: ["done"] },
   ]);
-  const model: Model<"openai-completions"> = {
-    id: "fake-model", name: "fake-model", api: "openai-completions", provider: "fake", baseUrl: server.baseUrl,
-    reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 4096,
-    compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false },
-  };
+  const model = fakeModel(server.baseUrl);
   let started!: () => void;
   const firstStarted = new Promise<void>((r) => (started = r));
   let release!: () => void;

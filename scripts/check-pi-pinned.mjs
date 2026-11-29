@@ -7,7 +7,9 @@ import { parse } from "yaml";
 
 const PI_PREFIX = "@earendil-works/pi-"; // 约定：所有 pi-* 包都保持未修改
 const PI_VERSION = "1.5.1"; // shortcut: assumes all pi packages release in lockstep at one version; switch to a per-package map if they diverge.
-const VENDORED = ["vendor/pi", "vendor/pi-mono", "third_party/pi", "external/pi", "pi", "packages/pi", "packages/pi-coding-agent"];
+// T24 用到的四个包：pi-coding-agent（只剩根 devDependency，测试与分析脚本用）、pi-agent-core、pi-ai、pi-mcp（T24-7），同为 PI_VERSION
+const PI_PACKAGES = ["pi-coding-agent", "pi-agent-core", "pi-ai", "pi-mcp"];
+const VENDORED = ["vendor/pi", "vendor/pi-mono", "third_party/pi", "external/pi", "pi", "packages/pi", ...PI_PACKAGES.map((n) => `packages/${n}`)];
 const DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
 
 const readJson = (p) => JSON.parse(readFileSync(p, "utf8"));

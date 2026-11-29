@@ -1,13 +1,16 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { convertPiEvent } from "../../packages/engine-runner/src/pi-event-converter.js";
+import { convertCoreEvent } from "../../packages/engine-runner/src/core-event-converter.js";
 import { ProgressEventSchema, type ProgressEvent } from "../../packages/engine-protocol/src/index.js";
 
-const FIX = join(import.meta.dirname, "../fixtures/pi-events");
+// T24-2 起假模型样本由 core 录制（core-events）；10B/10C 真实 API 样本仍是 pi-coding-agent 时期的录制，事件名与形状和 core 相同
+const CORE = join(import.meta.dirname, "../fixtures/core-events");
+const PI = join(import.meta.dirname, "../fixtures/pi-events");
+const file = (name: string) => join(name.startsWith("real-") ? PI : CORE, `${name}.jsonl`);
 const replay = (name: string): ProgressEvent[] =>
-  readFileSync(join(FIX, `${name}.jsonl`), "utf8").trimEnd().split("\n")
-    .flatMap((l) => convertPiEvent(JSON.parse(l)));
+  readFileSync(file(name), "utf8").trimEnd().split("\n")
+    .flatMap((l) => convertCoreEvent(JSON.parse(l)));
 const deltas = (es: ProgressEvent[]) => es.flatMap((e) => (e.type === "text.delta" ? [e.text] : [])).join("");
 const completed = (es: ProgressEvent[]) => es.flatMap((e) => (e.type === "message.completed" ? [e.text] : []));
 const TERMINAL = ["run.settled", "run.failed", "run.cancelled"];
@@ -15,9 +18,9 @@ const TERMINAL = ["run.settled", "run.failed", "run.cancelled"];
 const REAL_API_OFF = ["real-qwen-api-send-notice", "real-qwen-api-run2-normalize-name", "real-ollama-audit-event"];
 const REAL_API = [...REAL_API_OFF, "real-qwen-api-run3-thinking-send-notice"];
 const rawLines = (name: string): any[] =>
-  readFileSync(join(FIX, `${name}.jsonl`), "utf8").trimEnd().split("\n").map((l) => JSON.parse(l));
+  readFileSync(file(name), "utf8").trimEnd().split("\n").map((l) => JSON.parse(l));
 
-describe("convertPiEvent 重放 2B 样本", () => {
+describe("convertCoreEvent 重放 core 假模型样本", () => {
   it("text-only：增量拼接与完成消息一致", () => {
     const es = replay("text-only");
     expect(deltas(es)).toBe("Hello, world");
@@ -28,9 +31,9 @@ describe("convertPiEvent 重放 2B 样本", () => {
     const es = replay("tool-call-then-text");
     const started = es.find((e) => e.type === "tool.started");
     const finished = es.find((e) => e.type === "tool.finished");
-    expect(started).toEqual({ type: "tool.started", callId: "call_fixture_1", toolName: "read", input: { path: "hello.txt" } });
-    expect(finished).toMatchObject({ type: "tool.finished", callId: "call_fixture_1", toolName: "read", isError: false });
-    expect((finished as any).output.content[0].text).toBe("hello from fixture\n");
+    expect(started).toEqual({ type: "tool.started", callId: "call_fixture_1", toolName: "bash", input: { command: "cat hello.txt" } });
+    expect(finished).toMatchObject({ type: "tool.finished", callId: "call_fixture_1", toolName: "bash", isError: false });
+    expect((finished as any).output.content[0].text).toBe("hello from fixture\nexit code: 0");
     expect(JSON.parse(JSON.stringify(finished))).toEqual(finished);
     expect(deltas(es)).toBe("The file says hello.");
     // 只有工具调用没有文字的助手消息不产生 message.completed
@@ -52,21 +55,21 @@ describe("convertPiEvent 重放 2B 样本", () => {
   });
 
   it("不转换 user 消息的 message_end，也不依赖 partial", () => {
-    expect(convertPiEvent({ type: "message_end", message: { role: "user", content: [{ type: "text", text: "hi" }] } })).toEqual([]);
+    expect(convertCoreEvent({ type: "message_end", message: { role: "user", content: [{ type: "text", text: "hi" }] } })).toEqual([]);
     const ev = { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ab", partial: { content: [{ type: "text", text: "ZZZZ" }] } } };
-    expect(convertPiEvent(ev)).toEqual([{ type: "text.delta", text: "ab" }]);
+    expect(convertCoreEvent(ev)).toEqual([{ type: "text.delta", text: "ab" }]);
   });
 
   it("aborted 的助手消息不产生 message.completed（只有 model.request.finished）", () => {
     const ev = { type: "message_end", message: { role: "assistant", stopReason: "aborted", content: [{ type: "text", text: "x" }] } };
-    expect(convertPiEvent(ev).map((e) => e.type)).toEqual(["model.request.finished"]);
+    expect(convertCoreEvent(ev).map((e) => e.type)).toEqual(["model.request.finished"]);
   });
 
   it("未知或畸形事件返回空数组，不抛错", () => {
     for (const raw of [null, undefined, 1, "x", [], {}, { type: "nope" }, { type: "agent_settled", aborted: false },
       { type: "agent_end", willRetry: true }, { type: "message_update" }, { type: "message_end" },
-      { type: "tool_execution_start" }]) {
-      expect(convertPiEvent(raw)).toEqual([]);
+      { type: "tool_execution_start" }, { type: "model_request_retry" }, { type: "model_request_retry", message: { role: "assistant" } }]) {
+      expect(convertCoreEvent(raw)).toEqual([]);
     }
   });
 
@@ -76,7 +79,7 @@ describe("convertPiEvent 重放 2B 样本", () => {
   });
 });
 
-describe("convertPiEvent 重放 10B 真实 API 样本（qwen-api/qwen3.6-35b-a3b）", () => {
+describe("convertCoreEvent 重放 10B 真实 API 样本（qwen-api/qwen3.6-35b-a3b）", () => {
   it("send-notice：bash 被拒后改用 read，工具开始/结束按 callId 配对，完成消息与增量一致", () => {
     const es = replay("real-qwen-api-send-notice");
     const started = es.filter((e) => e.type === "tool.started");
@@ -165,7 +168,7 @@ describe("convertPiEvent 重放 10B 真实 API 样本（qwen-api/qwen3.6-35b-a3b
   });
 });
 
-describe("convertPiEvent 重放 10C 本地 Ollama 样本（ollama/qwen3-4b-instruct-2507-ctx16k）", () => {
+describe("convertCoreEvent 重放 10C 本地 Ollama 样本（ollama/qwen3-4b-instruct-2507-ctx16k）", () => {
   it("audit-event：工具调用一次给全（单个 toolcall_delta），grep 开始/结束配对，完成消息与增量一致", () => {
     const n = "real-ollama-audit-event";
     const toolDeltas = rawLines(n).filter((e) => e.type === "message_update" && e.assistantMessageEvent.type === "toolcall_delta");
@@ -194,20 +197,20 @@ describe("思考开启（engine.md 思考级别：思考内容不进入最终回
         type: "message_end",
         message: { role: "assistant", stopReason: "stop", content: [{ type: "thinking", thinking: "THINK-MARK 推理" }, { type: "text", text: "[]" }] },
       },
-    ].flatMap((e) => convertPiEvent(e));
+    ].flatMap((e) => convertCoreEvent(e));
     expect(es).toEqual([{ type: "text.delta", text: "[]" }, { type: "model.request.finished", stopReason: "stop", usage: null }, { type: "message.completed", role: "assistant", text: "[]" }]);
   });
 
   it("只有 thinking、没有 text 的助手消息（如思考后直接调用工具）不产生 message.completed", () => {
-    expect(convertPiEvent({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "thinking", thinking: "x" }] } }).map((e) => e.type)).toEqual(["model.request.finished"]);
+    expect(convertCoreEvent({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "thinking", thinking: "x" }] } }).map((e) => e.type)).toEqual(["model.request.finished"]);
   });
 });
 
 describe("工具事件空值归一", () => {
   it("缺 args / result 时输出 null，且经 JSON 往返后仍通过 schema", () => {
     const es = [
-      ...convertPiEvent({ type: "tool_execution_start", toolCallId: "c", toolName: "t" } as never),
-      ...convertPiEvent({ type: "tool_execution_end", toolCallId: "c", toolName: "t", isError: false } as never),
+      ...convertCoreEvent({ type: "tool_execution_start", toolCallId: "c", toolName: "t" } as never),
+      ...convertCoreEvent({ type: "tool_execution_end", toolCallId: "c", toolName: "t", isError: false } as never),
     ];
     expect(es).toHaveLength(2);
     expect(es[0]).toMatchObject({ type: "tool.started", input: null });
@@ -221,7 +224,8 @@ describe("工具事件空值归一", () => {
 describe("model.request.finished", () => {
   const finished = (es: ProgressEvent[]) => es.filter((e): e is Extract<ProgressEvent, { type: "model.request.finished" }> => e.type === "model.request.finished");
   const U1 = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
-  it("retry：失败尝试 usage 为 null 且带 errorMessage，随后一条 stop", () => {
+  it("retry：失败尝试（重试层的 model_request_retry）usage 为 null 且带 errorMessage，随后一条 stop", () => {
+    expect(rawLines("retry").filter((r) => r.type === "model_request_retry").map((r) => r.attempt)).toEqual([1]);
     const f = finished(replay("retry"));
     expect(f).toHaveLength(2);
     expect(f[0]).toMatchObject({ stopReason: "error", usage: null });
@@ -231,7 +235,7 @@ describe("model.request.finished", () => {
   it("tool-call-then-text：toolUse 与 stop 各一条", () => {
     expect(finished(replay("tool-call-then-text")).map((e) => [e.stopReason, e.usage])).toEqual([["toolUse", U1], ["stop", U1]]);
   });
-  const msg = (m: object) => convertPiEvent({ type: "message_end", message: { role: "assistant", content: [], stopReason: "aborted", ...m } });
+  const msg = (m: object) => convertCoreEvent({ type: "message_end", message: { role: "assistant", content: [], stopReason: "aborted", ...m } });
   it("用量全 0、缺失 → null；reasoning 缺失 → 0；errorMessage 截断 500 且只在 error 出现", () => {
     expect(msg({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })[0]).toMatchObject({ usage: null });
     expect(msg({})[0]).toMatchObject({ stopReason: "aborted", usage: null });

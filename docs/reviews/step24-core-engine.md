@@ -92,3 +92,77 @@ run finished; still queued: false; fake server errors: []
 
 - T24-1：性质测试没有生成监听器或钩子抛异常（分析文档 V7）；模型出错只生成了"整条回复 stopReason=error"一种形状；`getFollowUpMessages` 期间的窗口用 `agent_end` 监听器代替（分析文档 4.3 第 3 条）。
 - T24-1：spike 网页的 `POST /steer` 没有 `running` 判断与送达报告，只验证 core 行为；这些属于 T24-3。
+
+---
+
+# T24-2：CoreEngine 替换 PiEngine，只接 bash（2026-11-29 追加）
+
+- **代码版本**：分支 step-24-core；契约随提交 `docs(step24): 契约改为 pi-agent-core 引擎，新增 tools.md 的 bash 一节`，实现随提交 `refactor(step24): engine-runner 改接 pi-agent-core，先只接 bash`（基于 0e7d45a）
+- **依据的规范版本**：commit 0e7d45a（计划 T24-2 节；决定 #12、#14、#16、#24、#25 作者 2026-11-29："T24-2 的几项都按你的建议"）
+
+## T24-2.1 做了什么
+
+engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直接用 pi-agent-core 的 `Agent`，模型请求走 pi-ai 的 `streamSimple`，外面包一层本项目的重试（#14）；工具只有本项目的 bash（tools.md 1.2）。这个版本同时是"core + 仅 bash"参照组（T24-S 会在服务器上跑它）。
+
+- 生命周期、取消、清理时限、诊断文件打开等待、首事件规则照搬 `PiEngine`，只换了两处：终止判定以 `agent.prompt()` 返回为静止信号（core 没有 `agent_settled`），看最后一条助手消息的 `stopReason`；清理顺序为 `coordinator.cancelAll` → 中止拦截信号 → `agent.abort()` → `agent.waitForIdle()` → 关闭录制。
+- 拦截：core 的 `beforeToolCall` 只转交 `decide`，allow 返回 undefined，其余返回 `{block, reason}`，钩子里没有规则（验收 2）。
+- 系统提示词逐字按 #16；上下文文件按计划格式追加；snapshot 的 `contextFiles` 与拼进提示词的是同一份列表，按内容算 sha256。
+- `sessionDir`：runner 在启动前回 `not_implemented`（与 policy/resume 同一处），`createCoreAgent` 再兜底抛错（引擎直接调用时得到 `run.failed`）。
+- 模型配置：`loadModel` 读同一份 pi 格式 models.json，缺省值照 pi 1.5.1 的 `modelFromJson`；`samplingParams` 不读（采样参数由模型代理补，两组口径一致，T28 注明）。
+
+## T24-2.2 代码地图
+
+| 文件 | 负责什么 |
+|---|---|
+| `packages/engine-runner/src/core-engine.ts` | 原 `pi-engine.ts`（git 改名）：一次任务的生命周期、终止判定、清理 |
+| `packages/engine-runner/src/core-agent.ts` | `createCoreAgent`：读模型、建工具、系统提示词、拦截钩子、snapshot；`TOOL_NAMES`、`THINKING_LEVELS` |
+| `packages/engine-runner/src/model-request-retry.ts` | `withRetry`：流式函数外的重试层；`RETRY_POLICY`（3 次，2/4/8 秒） |
+| `packages/engine-runner/src/system-prompt.ts` | `buildSystemPrompt`（#16） |
+| `packages/engine-runner/src/model-config.ts` | `loadModel`（取代 pi 的 `ModelRuntime`） |
+| `packages/engine-runner/src/tools/{result,roots,bash}.ts` | 三态结果与 `ToolError`；`ToolRoots` 与字面版 `resolveInRoots`；bash 工具 |
+| `packages/engine-runner/src/core-event-converter.ts` | 原 `pi-event-converter.ts`：多认一种 `model_request_retry` |
+| `scripts/record-pi-fixtures.ts` | 改为经 `CoreEngine` 录制 `tests/fixtures/core-events/*.jsonl` |
+| 删除 | `pi-session.ts`、`intercept-extension.ts`、`restricted-resource-loader.ts`；测试 `pi-session`、`restricted-loader`、`pi-request-capture` |
+
+## T24-2.3 与计划的偏差
+
+| 偏差 | 原因 | 谁决定的 | 影响 |
+|---|---|---|---|
+| 1. `createCoreAgent` 多一个必填参数 `onModelRetry`，录制文件多一种本项目事件 `model_request_retry{attempt, message}`（agent-events.md 2.1 已写入） | 契约要求每次失败的重试尝试都有一条 `model.request.finished`（T2 评测按它数请求）；重试发生在流式函数内部，core 不为被重试的尝试发 `message_end`，引擎看不到它。证据：`tests/fixtures/core-events/retry.jsonl` 中失败尝试只有这一条事件；`core-engine.test.ts`「重试后最终结束」的事件序列与 PiEngine 时期相同 | 提议人：T24-2 实现子 agent；确认人：待作者确认 | 统一协议事件不变；读录制文件的脚本会多见一种事件类型 |
+| 2. 没有 scratchDir（计划清理顺序最后一步"删 scratch"） | scratchDir 原来放 pi 的 auth.json / models-store.json；core 与本项目代码不往里写任何东西，建一个空目录再删掉没有意义 | 提议人：T24-2 实现子 agent；确认人：待作者确认 | `runner-server`、`runner-process` 测试里的 `scratchLeft()` 断言照旧保留（brief 规定那几个文件只改工具名），现在恒为空，不再检验什么 |
+| 3. `createCoreAgent` 没有 `compaction?: CompactionConfig` 参数；`extraTools?` 有 | `CompactionConfig` 类型在 T24-6 才有；加一个没有类型、没人用的参数只是占位 | 提议人：T24-2 实现子 agent（写法细节） | T24-6 加参数 |
+| 4. `tests/integration/t1-real-run.test.ts` 的 6 组用例改为 read、grep 都在 `TOOL_NAMES` 里才运行（`describeT1`），现在全部跳过（13 个用例）；`engine` 期望值改为 `pi-agent-core` | 计划与执行账本都没覆盖：`scripts/t1-real-run.ts` 以 `--tools read,grep` 启动 runner，runner 只剩 bash 后拒绝启动。证据：未加跳过时全量 `pnpm test` 中这 11 个用例失败，例如「单题超时」报 `expected 'runner exited with code 2 …' to be 'timed out after 2500 ms'` | 提议人：T24-2 实现子 agent；确认人：待作者确认（备选：改脚本只用 bash、或在 T24-4/5 前保留失败） | T1 第 3、4 条的假模型回归暂时没有运行；read、grep 接入后自动恢复 |
+| 5. `tests/helpers/pi-internal.ts` 改了一行路径（从 engine-runner 的 node_modules 改为根 node_modules） | 执行账本裁决"不改它"的前提是它用根 devDependency，实际它写死了 `packages/engine-runner/node_modules/@earendil-works/pi-coding-agent`，engine-runner 去掉依赖后路径不存在 | 提议人：T24-2 实现子 agent（只改路径）；确认人：待作者确认 | `pi-resolve-drift.test.ts` 照常通过 |
+| 6. `runner-process.test.ts` 除工具名外：删掉「缺 rg 时 grep 以错误结果返回」用例；`--tools` 两个用例改为 bash；`main.ts` 去掉 `PI_OFFLINE=1`；engine.md「外部程序与离线」一段划掉 | 没有 pi 内置 grep 与会联网下载的 pi 工具了；搜索工具对 rg 的要求在 T24-5 重新规定 | 提议人：T24-2 实现子 agent；确认人：待作者确认 | 部署暂不需要 rg |
+| 7. `intercept-coordinator.test.ts` 删掉 `createInterceptExtension` 两个用例 | 被测模块按计划删除；core 钩子由 `core-engine.test.ts` 的 block / 确认拒绝 / 拦截超时用例覆盖 | 提议人：T24-2 实现子 agent（写法细节） | 无 |
+| 8. 引擎初始化失败用例：「重复规则标签」换成「provider 不存在」「密钥环境变量缺失」「sessionDir present → not_implemented」 | 重复的 `(repo, path)` 已由 `StartTaskSchema` 在边界拒绝；pi 的加载器删除后引擎里不再重复检查 | 提议人：T24-2 实现子 agent | 直接调用引擎、绕过 schema 时，重复的上下文文件会在提示词里出现两次 |
+| 9. 测试文件改名：`pi-event-converter.test.ts` → `core-event-converter.test.ts`、`pi-recording.test.ts` → `core-recording.test.ts`（录制脚本名不变） | 与被测模块同名 | 提议人：T24-2 实现子 agent（写法细节） | 无 |
+| 10. brief 未规定、由实现补上的文字：bash 工具描述；超时末行 `timed out after <秒> s; process group killed`；中止末行 `aborted; process group killed`；被信号结束时 `exit code: <信号名>`；成功结果 `details.exitCode`。均写进 tools.md 1.2 | 计划只给了截断提示与 `exit code: <n>` | 提议人：T24-2 实现子 agent；确认人：待作者确认（模型会读到这些文字） | 影响模型行为的措辞，T24-S 评测前可改 |
+| 11. 重试判定用 pi-ai 的 `isRetryableAssistantError`（比"429/5xx/连接错误"宽：含 overloaded、timeout、stream 中断等），并排除上下文超限 | 与 pi-coding-agent 1.5.1 的判定逐字相同（`agent-session.js` `_isRetryableError`），参照组与此前行为一致 | 提议人：T24-2 实现子 agent；确认人：待作者确认 | 无 |
+| 12. `check-pi-pinned.mjs` 原来就检查所有 `@earendil-works/pi-*`；本次只把四个包的 `packages/<名>` 加入 vendored 路径清单，测试补四个包的版本用例 | "四个包同为 1.5.1"已被通用规则满足 | 提议人：T24-2 实现子 agent（写法细节） | 无 |
+| 13. `build-eval-bundle.sh` 版本取自 pi-agent-core，但 VERSION 文件标签仍写 `pi@` | `eval/tests/test_bundle.py` 按 `pi@1.5.1` 核对；改标签要同时改 Python（本任务不跑 Python） | 提议人：T24-2 实现子 agent（写法细节） | 无 |
+
+## T24-2.4 偏离 pi 默认行为的工具设计（关卡 G 预测登记文件尚未建立，一律标"未验证"）
+
+| 项 | pi-coding-agent 1.5.1 | 本实现 | 状态 |
+|---|---|---|---|
+| bash 默认超时 | 无 | 300 秒，上限 1200 秒（#25） | 未验证 |
+| bash 环境变量 | 完整继承 | 去掉名字像密钥的变量（#24） | 未验证 |
+| bash 输出截断 | 保留末尾（约 50KB / 2000 行），全文存临时文件 | 保留末尾 30000 字符，不存全文（#12） | 未验证 |
+| 系统提示词 | pi 的长提示词（工具清单与规则段） | 3 行短提示词（#16） | 未验证 |
+| 模型请求重试 | 会话层自动重试 | 流式函数外的重试层，判定与次数相同（#14） | 未验证（行为应与 pi 相同） |
+
+## T24-2.5 验证记录
+
+- RED（实现前）：`pnpm vitest run tests/unit/tools-bash.test.ts tests/unit/model-request-retry.test.ts tests/integration/core-engine.test.ts tests/integration/runner-server.test.ts tests/unit/core-event-converter.test.ts tests/integration/core-recording.test.ts` → `Test Files 6 failed (6)`：前 5 个文件因 `core-engine.js`、`core-event-converter.js`、`model-request-retry.js`、`tools/bash.js` 尚不存在而失败；`core-recording` 的现场录制仍走 pi 会话，骨架为 `message_end:error, agent_end, …`，与 core 期望的 `model_request_retry, text, agent_end` 不符，仓库样本 `core-events/*.jsonl` 尚不存在。`check-pi-pinned`：新用例对旧脚本 `3 failed | 43 passed`。
+- GREEN：`pnpm typecheck` 无错误；`pnpm test` → `Test Files 26 passed | 1 skipped (27)`，`Tests 515 passed | 13 skipped (528)`（跳过的是偏差 4 的 t1-real-run）；之后补 bash 参数上限用例，最终 `pnpm typecheck && pnpm test` → `Test Files 26 passed | 1 skipped (27)`，`Tests 516 passed | 13 skipped (529)`。
+- `pnpm check:pi` → `pi 1.5.1 版本锁定检查通过`。
+- `grep -rn "pi-coding-agent" packages/`：只命中 `packages/engine-runner/eval/.cache/.bundle-linux-arm64.hqRLGK/…/.bin/pi`（11-29 03:07 一次打包留下的暂存目录，不是本任务产生、不在版本库里，没有删）；排除它（`--exclude-dir=.cache`）后无输出。
+- **未运行**：Python 评测测试（`eval/tests`，本工作区没有 eval 虚拟环境；工具名改动 #13 在 T24-S）；真实模型调用（T24-9、T24-10）。
+
+## T24-2.6 已知限制
+
+- T1 第 7、8 条（受限加载器、请求捕获）的测试随 pi 会话删除，T24-3 在 core 上重写之前暂无覆盖；T1 第 3、4 条的假模型回归（t1-real-run）在 read、grep 接入前跳过（偏差 4）。
+- bash 正常结束后留在后台的子进程不被结束（与 pi 一致），runner 被强杀时运行中的工具可能残留，靠容器回收。
+- `resolveInRoots` 只做字面检查（代码里有 `shortcut:` 注释），T24-4 文件工具接入前补符号链接与硬链接。
+- `loadModel` 不读 `!command` 密钥、headers、thinkingLevelMap、inputLimits、promptCache（`shortcut:` 注释），现有配置都没用到。

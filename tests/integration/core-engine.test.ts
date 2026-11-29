@@ -1,15 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSession, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { Agent } from "@earendil-works/pi-agent-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readGitContextFiles } from "../../packages/engine-client/src/git-context.js";
 import { SequencedEventSchema, type RunnerMessage, type SequencedEvent, type StartTask } from "../../packages/engine-protocol/src/index.js";
 import { createInterceptCoordinator } from "../../packages/engine-runner/src/intercept-coordinator.js";
-import { PiEngine } from "../../packages/engine-runner/src/pi-engine.js";
+import { CoreEngine } from "../../packages/engine-runner/src/core-engine.js";
+import { RETRY_POLICY } from "../../packages/engine-runner/src/model-request-retry.js";
 import { fakeModelsJson, startFakeOpenAIServer, type FakeOpenAIServer, type ScriptedTurn } from "../helpers/fake-openai-server.js";
 import { fifoReader } from "../helpers/fifo.js";
 
@@ -17,28 +18,27 @@ type Coordinator = ReturnType<typeof createInterceptCoordinator>;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const TERMINAL = new Set(["run.settled", "run.failed", "run.cancelled"]);
 const SECRET = "SECRET-KEY-8b-do-not-leak";
-const FAST_RETRY = { enabled: true, maxRetries: 2, baseDelayMs: 20 }; // 0B.2 的测试重试配置
+const FAST_RETRY = { maxRetries: 2, baseDelayMs: 20 }; // 与 0B.2 的测试重试配置同样的次数
+const savedRetry = { ...RETRY_POLICY };
 
 let root: string;
 let servers: FakeOpenAIServer[];
 const p = (...s: string[]) => join(root, ...s);
-const saved = { key: process.env.FP_TEST_KEY, tmp: process.env.TMPDIR };
+const saved = { key: process.env.FP_TEST_KEY };
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "fp-pe-")));
-  for (const d of ["model", "work", "sessions", "tmp"]) mkdirSync(p(d));
-  process.env.TMPDIR = p("tmp"); // 引擎的 scratchDir 建在 os.tmpdir() 下：放进本测试根目录以便断言清理
+  for (const d of ["model", "work", "sessions"]) mkdirSync(p(d));
   process.env.FP_TEST_KEY = SECRET;
   servers = [];
-  // pi 默认重试要 14 秒才耗尽；平台设置只经 SettingsManager.inMemory 创建，测试在这里叠加 0B.2 的快速配置
-  const inMemory = SettingsManager.inMemory.bind(SettingsManager);
-  vi.spyOn(SettingsManager, "inMemory").mockImplementation((s, o) => inMemory({ ...s, retry: FAST_RETRY }, o));
+  Object.assign(RETRY_POLICY, FAST_RETRY); // 默认退避 2/4/8 秒，用尽要 14 秒
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  Object.assign(RETRY_POLICY, savedRetry);
   try {
     await Promise.all(servers.map((s) => s.close()));
-    for (const [k, v] of [["FP_TEST_KEY", saved.key], ["TMPDIR", saved.tmp]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    if (saved.key === undefined) delete process.env.FP_TEST_KEY; else process.env.FP_TEST_KEY = saved.key;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -54,13 +54,12 @@ const task = (o: Partial<StartTask> = {}): StartTask => ({
   type: "start_task", requestId: "r1", sessionId: "s1", prompt: "go", model: { provider: "fake", id: "fake-model" },
   contextFiles: [{ repo: "alpha", path: "AGENTS.md", content: "rule alpha", sourceCommit: "c1" }], interceptMode: "callback", ...o,
 });
-const scratchLeft = () => readdirSync(p("tmp")).filter((n) => n.startsWith("fp-run-"));
 const lastReq = (s: FakeOpenAIServer) => JSON.stringify(s.requests.at(-1));
 
 type Hooks = {
   /** runner → caller 消息；默认对 intercept_request 回 allow */
-  onSend?: (m: RunnerMessage, c: Coordinator, engine: PiEngine) => void;
-  onEvent?: (e: SequencedEvent, engine: PiEngine) => void;
+  onSend?: (m: RunnerMessage, c: Coordinator, engine: CoreEngine) => void;
+  onEvent?: (e: SequencedEvent, engine: CoreEngine) => void;
   interceptTimeoutMs?: number;
   recordPiEventsPath?: string;
   workDir?: string;
@@ -78,7 +77,7 @@ function makeEngine(h: Hooks = {}) {
     interceptTimeoutMs: h.interceptTimeoutMs ?? 20_000,
     confirmTimeoutMs: 20_000,
   });
-  const engine: PiEngine = new PiEngine({
+  const engine: CoreEngine = new CoreEngine({
     modelsPath: p("model/models.json"), workDir: h.workDir ?? p("work"), sessionsRoot: p("sessions"), coordinator,
     emit: (e) => { events.push(e); h.onEvent?.(e, engine); },
     recordPiEventsPath: h.recordPiEventsPath,
@@ -99,7 +98,7 @@ function checkStream(events: SequencedEvent[]): string[] {
 }
 const terminal = (events: SequencedEvent[]) => events.at(-1) as any;
 
-describe.sequential("PiEngine 运行", () => {
+describe.sequential("CoreEngine 运行", () => {
   it("纯文本：run.started(snapshot) → 文本 → run.settled，清理完成", async () => {
     const s = await serve([{ kind: "text", chunks: ["Hel", "lo"] }]);
     writeModels(s.baseUrl);
@@ -107,13 +106,25 @@ describe.sequential("PiEngine 运行", () => {
     expect(engine.disposed).toBe(false);
     await engine.run(task());
     expect(checkStream(events)).toEqual(["run.started", "text.delta", "text.delta", "model.request.finished", "message.completed", "run.settled"]);
-    expect((events[0] as any).snapshot).toMatchObject({ engine: { name: "pi" }, model: { provider: "fake", id: "fake-model" }, contextFiles: [{ repo: "alpha", sha256: sha("rule alpha") }] });
+    expect((events[0] as any).snapshot).toEqual({ engine: { name: "pi-agent-core", version: "1.5.1" }, model: { provider: "fake", id: "fake-model" }, contextFiles: [{ repo: "alpha", path: "AGENTS.md", sourceCommit: "c1", sha256: sha("rule alpha") }] });
     expect((events[4] as any).text).toBe("Hello");
     expect(engine.disposed).toBe(true);
     expect(coordinator.pendingCount).toBe(0);
-    expect(scratchLeft()).toEqual([]);
     expect(s.requests.length).toBe(1);
     expect(s.errors).toEqual([]);
+  }, 10_000);
+
+  it("系统提示词是 #16 的短文本加上下文文件；只声明 bash", async () => {
+    const s = await serve([{ kind: "text", chunks: ["ok"] }]);
+    writeModels(s.baseUrl);
+    const { engine } = makeEngine();
+    await engine.run(task());
+    const req = s.requests[0] as { messages: { role: string; content: unknown }[]; tools: { function: { name: string } }[] };
+    expect(req.messages[0]).toEqual({
+      role: "system",
+      content: `You are a coding agent working in the repository at ${p("work")}.\nUse the tools to inspect and change files; run commands with bash. Read before you edit.\nWhen the task is done, reply with a short summary of what you changed.\n\n<context-file repo="alpha" path="AGENTS.md" commit="c1">\nrule alpha\n</context-file>`,
+    });
+    expect(req.tools.map((t) => t.function.name)).toEqual(["bash"]);
   }, 10_000);
 
   it("工具后继续回答：allow 时真实 bash 在临时目录产生 marker", async () => {
@@ -170,7 +181,6 @@ describe.sequential("PiEngine 运行", () => {
     expect(terminal(events).reason).toMatch(/500/);
     expect(s.requests.length).toBe(3);
     expect(engine.disposed).toBe(true);
-    expect(scratchLeft()).toEqual([]);
   }, 10_000);
 
   it("不可达：run.failed 带连接错误", async () => {
@@ -185,8 +195,9 @@ describe.sequential("PiEngine 运行", () => {
 
   describe("初始化失败：只有 run.failed，没有 run.started", () => {
     it.each([
-      ["加载器失败（重复规则标签）", task({ contextFiles: [{ repo: "a", path: "X.md", content: "1", sourceCommit: "c" }, { repo: "a", path: "X.md", content: "2", sourceCommit: "c" }] }), /duplicate context file label/],
-      ["会话创建失败（模型不存在）", task({ model: { provider: "fake", id: "nope" } }), /model not found/],
+      ["模型不存在", task({ model: { provider: "fake", id: "nope" } }), /^model not found: fake\/nope$/],
+      ["provider 不存在", task({ model: { provider: "nope", id: "fake-model" } }), /^model not found: nope\/fake-model$/],
+      ["sessionDir present → not_implemented", task({ sessionDir: "run1" }), /not_implemented/],
     ])("%s", async (_n, t, reason) => {
       const s = await serve([]);
       writeModels(s.baseUrl);
@@ -196,7 +207,17 @@ describe.sequential("PiEngine 运行", () => {
       expect(terminal(events).reason).toMatch(reason);
       expect(s.requests.length).toBe(0);
       expect(engine.disposed).toBe(true);
-      expect(scratchLeft()).toEqual([]);
+    }, 10_000);
+
+    it("密钥引用的环境变量缺失", async () => {
+      delete process.env.FP_TEST_KEY;
+      const s = await serve([]);
+      writeModels(s.baseUrl);
+      const { engine, events } = makeEngine();
+      await engine.run(task());
+      expect(checkStream(events)).toEqual(["run.failed"]);
+      expect(terminal(events).reason).toBe("missing environment variable FP_TEST_KEY for provider fake");
+      expect(s.requests.length).toBe(0);
     }, 10_000);
   });
 
@@ -209,23 +230,22 @@ describe.sequential("PiEngine 运行", () => {
     checkStream(events);
     const raw = readFileSync(p("diag/raw.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const types = raw.map((e) => e.type);
-    for (const t of ["agent_start", "message_update", "tool_execution_start", "agent_end", "agent_settled"]) expect(types).toContain(t);
-    expect(types.at(-1)).toBe("agent_settled"); // 关闭完成后录制完整
+    for (const t of ["agent_start", "message_update", "tool_execution_start", "agent_end"]) expect(types).toContain(t);
+    expect(types.at(-1)).toBe("agent_end"); // 关闭完成后录制完整
     const emitted = JSON.stringify(events);
-    expect(emitted).not.toMatch(/assistantMessageEvent|agent_settled|message_update|toolCallId/);
+    expect(emitted).not.toMatch(/assistantMessageEvent|agent_end|message_update|toolCallId/);
     expect(emitted).not.toContain(SECRET);
     expect(readFileSync(p("diag/raw.jsonl"), "utf8")).not.toContain(SECRET);
   }, 10_000);
 });
 
-describe.sequential("PiEngine 取消", () => {
+describe.sequential("CoreEngine 取消", () => {
   const SLOW: ScriptedTurn = { kind: "text", chunks: Array.from({ length: 20 }, (_, i) => `c${i} `), chunkDelayMs: 100 };
 
-  async function expectCancelled(engine: PiEngine, events: SequencedEvent[], coordinator: Coordinator) {
+  async function expectCancelled(engine: CoreEngine, events: SequencedEvent[], coordinator: Coordinator) {
     expect(checkStream(events).at(-1)).toBe("run.cancelled");
     expect(engine.disposed).toBe(true);
     expect(coordinator.pendingCount).toBe(0);
-    expect(scratchLeft()).toEqual([]);
   }
 
   it("慢流中取消：连接被关闭，不再有请求", async () => {
@@ -331,41 +351,37 @@ describe.sequential("PiEngine 取消", () => {
   }, 10_000);
 });
 
-describe.sequential("PiEngine 清理失败", () => {
+describe.sequential("CoreEngine 清理失败", () => {
   // 读端在 run.started 时关闭：此时写端已打开、还没有任何录制写入（同步回调，早于 prompt），之后的写入都得到 EPIPE
   it("录制关闭失败：同一发布器发一次带清理原因的 run.failed，run 拒绝，disposed=false", async () => {
     const s = await serve([{ kind: "text", chunks: ["ok"] }]);
     writeModels(s.baseUrl);
-    const dispose = vi.spyOn(AgentSession.prototype, "dispose");
+    const idle = vi.spyOn(Agent.prototype, "waitForIdle");
     const reader = fifoReader(p("raw.fifo"));
     const { engine, events } = makeEngine({ recordPiEventsPath: p("raw.fifo"), onEvent: (e) => { if (e.type === "run.started") closeSync(reader); } });
     await expect(engine.run(task())).rejects.toThrow(/cleanup/);
     expect(checkStream(events).at(-1)).toBe("run.failed");
     expect(terminal(events).reason).toMatch(/^cleanup failed: .*EPIPE/);
     expect(engine.disposed).toBe(false);
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(scratchLeft()).toEqual([]); // 录制失败也照样删除 scratchDir
+    expect(idle).toHaveBeenCalledTimes(1);
   }, 10_000);
 
-  it("abort 抛错：后续步骤照常执行（dispose 停掉工具、删除 scratchDir），run.failed 带第一个错误", async () => {
+  // core 的 abort() 是同步的；抛错时工具不会被中止，等空闲要等工具自己结束、模型回完下一轮
+  it("abort 抛错：后续步骤照常执行（等空闲、关闭录制），run.failed 带第一个错误", async () => {
     const s = await serve([{ kind: "toolCall", name: "bash", args: { command: "sleep 1 && touch late.marker" }, id: "call_1" }, { kind: "text", chunks: ["never"] }]);
     writeModels(s.baseUrl);
-    vi.spyOn(AgentSession.prototype, "abort").mockRejectedValue(new Error("ABORT_BOOM"));
-    const dispose = vi.spyOn(AgentSession.prototype, "dispose");
+    vi.spyOn(Agent.prototype, "abort").mockImplementation(() => { throw new Error("ABORT_BOOM"); });
+    const idle = vi.spyOn(Agent.prototype, "waitForIdle");
     let cancel: Promise<void> | undefined;
-    let started = 0;
     const { engine, events } = makeEngine({
-      onEvent: (e, en) => { if (e.type === "tool.started") { started = Date.now(); setTimeout(() => (cancel = en.cancel()), 300); } },
+      onEvent: (e, en) => { if (e.type === "tool.started") setTimeout(() => (cancel = en.cancel()), 300); },
     });
     await expect(engine.run(task())).rejects.toThrow(/cleanup failed: ABORT_BOOM/);
     await expect(cancel).rejects.toThrow(/ABORT_BOOM/);
     expect(checkStream(events).at(-1)).toBe("run.failed");
     expect(terminal(events).reason).toBe("cleanup failed: ABORT_BOOM");
     expect(engine.disposed).toBe(false);
-    expect(dispose).toHaveBeenCalledTimes(1);
-    expect(scratchLeft()).toEqual([]);
-    await new Promise((r) => setTimeout(r, Math.max(0, started + 1600 - Date.now())));
-    expect(existsSync(p("work/late.marker"))).toBe(false); // dispose 停掉了工具
+    expect(idle).toHaveBeenCalledTimes(1);
   }, 10_000);
 
   // 启动失败时没有录制写入，诊断文件注入不出清理失败：改让清理第一步抛错
@@ -378,7 +394,6 @@ describe.sequential("PiEngine 清理失败", () => {
     expect(checkStream(events)).toEqual(["run.failed"]);
     expect(terminal(events).reason).toMatch(/^cleanup failed: CANCEL_BOOM; run failed: model not found: fake\/nope$/);
     expect(engine.disposed).toBe(false);
-    expect(scratchLeft()).toEqual([]);
   }, 10_000);
 
   it("第二次 run 返回被拒绝的 promise，不同步抛错，也不影响第一次", async () => {
@@ -396,7 +411,7 @@ describe.sequential("PiEngine 清理失败", () => {
   it("清理超过 5 秒：run.failed 带超时原因，cancel 与 run 都拒绝，disposed=false", async () => {
     const s = await serve([{ kind: "text", chunks: Array.from({ length: 10 }, (_, i) => `c${i}`), chunkDelayMs: 100 }]);
     writeModels(s.baseUrl);
-    vi.spyOn(AgentSession.prototype, "abort").mockImplementation(() => new Promise<void>(() => {})); // abort 永不返回
+    vi.spyOn(Agent.prototype, "waitForIdle").mockImplementation(() => new Promise<void>(() => {})); // 等空闲永不返回
     let cancel: Promise<void> | undefined;
     const { engine, events } = makeEngine({ onEvent: (e, en) => { if (e.type === "text.delta") cancel ??= en.cancel(); } });
     const t0 = Date.now();
@@ -411,13 +426,13 @@ describe.sequential("PiEngine 清理失败", () => {
     expect(engine.disposed).toBe(false);
   }, 15_000);
 
-  it("prompt 永不返回且 abort 挂起：cancel 后仍在时限内 run.failed，run 与 cancel 都拒绝", async () => {
+  it("prompt 永不返回且等空闲挂起：cancel 后仍在时限内 run.failed，run 与 cancel 都拒绝", async () => {
     const s = await serve([]);
     writeModels(s.baseUrl);
     let cancel: Promise<void> | undefined;
     // prompt 已开始、永不返回时再取消（在 run.started 处取消会跳过 prompt，测不到这条路径）
-    vi.spyOn(AgentSession.prototype, "prompt").mockImplementation(() => { setTimeout(() => (cancel = engine.cancel()), 50); return new Promise<void>(() => {}); });
-    vi.spyOn(AgentSession.prototype, "abort").mockImplementation(() => new Promise<void>(() => {}));
+    vi.spyOn(Agent.prototype, "prompt").mockImplementation(() => { setTimeout(() => (cancel = engine.cancel()), 50); return new Promise<void>(() => {}); });
+    vi.spyOn(Agent.prototype, "waitForIdle").mockImplementation(() => new Promise<void>(() => {}));
     const { engine, events } = makeEngine();
     const t0 = Date.now();
     const run = engine.run(task());
@@ -434,7 +449,7 @@ describe.sequential("PiEngine 清理失败", () => {
     writeModels(s.baseUrl);
     let cancel: Promise<void> | undefined;
     // prompt 已开始、永不返回时再取消（在 run.started 处取消会跳过 prompt，测不到这条路径）
-    vi.spyOn(AgentSession.prototype, "prompt").mockImplementation(() => { setTimeout(() => (cancel = engine.cancel()), 50); return new Promise<void>(() => {}); });
+    vi.spyOn(Agent.prototype, "prompt").mockImplementation(() => { setTimeout(() => (cancel = engine.cancel()), 50); return new Promise<void>(() => {}); });
     const { engine, events, coordinator } = makeEngine();
     await engine.run(task());
     await cancel;
@@ -442,11 +457,10 @@ describe.sequential("PiEngine 清理失败", () => {
     expect(checkStream(events)).toEqual(["run.started", "run.cancelled"]);
     expect(engine.disposed).toBe(true);
     expect(coordinator.pendingCount).toBe(0);
-    expect(scratchLeft()).toEqual([]);
   }, 10_000);
 });
 
-describe.sequential("PiEngine 规则来源（T1 验收 11）", () => {
+describe.sequential("CoreEngine 规则来源（T1 验收 11）", () => {
   const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
   const git = (...args: string[]) => execFileSync("git", args, { cwd: p("work"), env, encoding: "utf8" }).trim();
 

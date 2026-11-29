@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRunnerMessage, type RunnerMessage, type StartTask } from "../../packages/engine-protocol/src/index.js";
-import { PiEngine } from "../../packages/engine-runner/src/pi-engine.js";
+import { CoreEngine } from "../../packages/engine-runner/src/core-engine.js";
 import { startRunnerServer } from "../../packages/engine-runner/src/runner-server.js";
 import { fakeModelsJson, startFakeOpenAIServer, TOOL, type FakeOpenAIServer, type ScriptedTurn } from "../helpers/fake-openai-server.js";
 import { fifoReader } from "../helpers/fifo.js";
@@ -141,15 +141,17 @@ describe.sequential("runner 服务：正常流程", () => {
 });
 
 describe.sequential("runner 服务：启动前拒绝与协议错误", () => {
-  it("policy / resume 返回 not_implemented：不创建会话、不请求模型，保持 idle 后可正常启动", async () => {
+  it("policy / resume / sessionDir 返回 not_implemented：不创建会话、不请求模型，保持 idle 后可正常启动", async () => {
     const { s, runner } = await setup([{ kind: "text", chunks: ["ok"] }]);
     const c = await connect(runner.port);
     c.send(start({ requestId: "P", interceptMode: "policy", sessionDir: "sp" }));
     c.send(start({ requestId: "R", resume: { sessionFileRef: "x" }, sessionDir: "sr" }));
-    await c.until((m) => m.type === "error" && m.requestId === "R");
+    c.send(start({ requestId: "S", sessionDir: "ss" })); // T24-2 起会话存储未实现（T25）
+    await c.until((m) => m.type === "error" && m.requestId === "S");
     expect(errors(c)).toEqual([
       expect.objectContaining({ requestId: "P", code: "not_implemented" }),
       expect.objectContaining({ requestId: "R", code: "not_implemented" }),
+      expect.objectContaining({ requestId: "S", code: "not_implemented" }),
     ]);
     expect(readdirSync(p("sessions"))).toEqual([]);
     expect(s.requests.length).toBe(0);
@@ -338,7 +340,7 @@ describe.sequential("runner 服务：取消、断线与退出", () => {
 
   it("引擎 run 永不结束：close() 后 done 仍在兜底时限内 resolve 为 ok:false", async () => {
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    vi.spyOn(PiEngine.prototype, "run").mockReturnValue(new Promise<void>(() => {}));
+    vi.spyOn(CoreEngine.prototype, "run").mockReturnValue(new Promise<void>(() => {}));
     const { runner } = await setup([]);
     const c = await connect(runner.port);
     c.send(start());

@@ -1,5 +1,6 @@
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Model } from "@earendil-works/pi-ai";
 
 /**
  * 一条脚本对应一次 POST /chat/completions，按到达顺序消耗，耗尽后报错而不是复用。
@@ -169,6 +170,13 @@ export function fakeModelsJson(baseUrl: string): object {
     },
   };
 }
+
+/** 与 fakeModelsJson 同一个模型的 pi-ai 模型对象，直接交给 core 的 Agent（不经 models.json） */
+export const fakeModel = (baseUrl: string): Model<"openai-completions"> => ({
+  id: "fake-model", name: "fake-model", api: "openai-completions", provider: "fake", baseUrl,
+  reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 4096,
+  compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false },
+});
 
 /** 两轮脚本：先让模型调用 bash 执行 cmd，再回一段文本结束 */
 export const TOOL = (cmd: string): ScriptedTurn[] => [{ kind: "toolCall", name: "bash", args: { command: cmd }, id: "c1" }, { kind: "text", chunks: ["done"] }];
