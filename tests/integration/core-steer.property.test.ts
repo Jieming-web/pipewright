@@ -46,7 +46,7 @@ const HOOKS = [
   "finishTurn", "turnEnd", "prepareNextTurn", "prepareRequest", "steerMessageEnd", "agentEnd", "idleAfter",
 ] as const;
 type Hook = (typeof HOOKS)[number];
-type Turn = { kind: "text" } | { kind: "tools"; n: number; keys: number[] };
+type Turn = { kind: "text" } | { kind: "error" } | { kind: "tools"; n: number; keys: number[] };
 type Action = { turn: number; at: Hook; what: "steer" | "steer2" | "abort" };
 type Scenario = {
   script: Turn[]; actions: Action[]; steeringMode: "all" | "one-at-a-time";
@@ -54,8 +54,10 @@ type Scenario = {
 };
 
 const turnArb: fc.Arbitrary<Turn> = fc.oneof(
-  fc.constant({ kind: "text" as const }),
-  fc.record({ kind: fc.constant("tools" as const), n: fc.integer({ min: 1, max: 3 }), keys: fc.array(fc.nat(9), { minLength: 3, maxLength: 3 }) }),
+  // error 权重低：它让运行立即结束，权重相同时送达的插话会少到原来的三分之一
+  { arbitrary: fc.constant({ kind: "text" as const }), weight: 3 },
+  { arbitrary: fc.constant({ kind: "error" as const }), weight: 1 }, // 模型出错：core 硬退出，不再取队列（steer-state-machine.md V2）
+  { arbitrary: fc.record({ kind: fc.constant("tools" as const), n: fc.integer({ min: 1, max: 3 }), keys: fc.array(fc.nat(9), { minLength: 3, maxLength: 3 }) }), weight: 3 },
 );
 const scenarioArb: fc.Arbitrary<Scenario> = fc.record({
   script: fc.array(turnArb, { minLength: 1, maxLength: 6 }),
@@ -96,6 +98,7 @@ async function runScenario(sc: Scenario) {
     sc.actions.forEach((a, i) => {
       if (fired.has(i) || a.at !== at || (!at.startsWith("idle") && a.turn !== cur())) return;
       fired.add(i);
+      HIT.add(at);
       if (a.what === "abort") { abortFired = true; agent.abort(); return; }
       for (let k = a.what === "steer2" ? 2 : 1; k > 0; k--) {
         const text = `S${steers.length + 1}`;
@@ -165,6 +168,7 @@ async function runScenario(sc: Scenario) {
   let id = 0;
   faux.setResponses(sc.script.map((t) => {
     if (t.kind === "text") return fauxAssistantMessage("text");
+    if (t.kind === "error") return fauxAssistantMessage("", { stopReason: "error", errorMessage: "scripted model error" });
     const calls = Array.from({ length: t.n }, () => fauxToolCall("t", {}, { id: `c${++id}` }));
     // 工厂在请求发出时调用，早于这条回复的 message_end：把本回合的完成顺序键交给 batchKeys
     return () => { pendingKeys = t.keys.slice(0, t.n); return fauxAssistantMessage(calls, { stopReason: "toolUse" }); };
@@ -186,6 +190,7 @@ async function runScenario(sc: Scenario) {
 
 function check(sc: Scenario, r: Awaited<ReturnType<typeof runScenario>>) {
   const ok = (i: number) => r.replies[i].stopReason !== "aborted" && r.replies[i].stopReason !== "error";
+  const run1Error = r.reqs.some((q, i) => q.run === 1 && r.replies[i].stopReason === "error");
   const order = new Map(r.steers.map((s, i) => [s.text, i]));
   for (const { text, at } of r.steers) {
     const o = r.outcomes.get(text) ?? [];
@@ -201,8 +206,9 @@ function check(sc: Scenario, r: Awaited<ReturnType<typeof runScenario>>) {
     }
     if (outcome === "in-transcript-unanswered") expect(inTranscript && run1.length > 0, `P5 ${text}`).toBe(true);
     if (at === "idleBefore" || at === "idleAfter") expect(outcome, `空闲插话 ${text}`).toBe("not-running");
-    // P10：没有 abort、没有 finishTurn→end 时，运行中（agent_end 之前）插的话都送达
-    if (!r.abortFired && !r.finishTurnEnded && !["idleBefore", "idleAfter", "agentEnd"].includes(at)) expect(outcome, `P10 ${text}@${at}`).toBe("delivered");
+    // P10：没有 abort、没有模型出错、没有 finishTurn→end 时，运行中（agent_end 之前）插的话都送达。
+    // 模型出错与 abort 同属硬退出（agent-loop.js:148-158 先调 finishTurn、发 turn_end，再不取队列就返回；V2），见下方固定用例
+    if (!r.abortFired && !run1Error && !r.finishTurnEnded && !["idleBefore", "idleAfter", "agentEnd"].includes(at)) expect(outcome, `P10 ${text}@${at}`).toBe("delivered");
   }
   let prev = new Set<string>();
   for (const [i, q] of r.reqs.entries()) {
@@ -217,7 +223,24 @@ function check(sc: Scenario, r: Awaited<ReturnType<typeof runScenario>>) {
 }
 
 const SEED = 20261129;
+const HIT = new Set<Hook>(); // 实际执行过 action 的钩子时刻（seed 固定，结果确定）
 
 it("every steer is delivered exactly once or reported, and never leaks into the next task (fast-check)", async () => {
   await fc.assert(fc.asyncProperty(scenarioArb, async (sc) => check(sc, await runScenario(sc))), { numRuns: 300, seed: SEED });
+  expect(HOOKS.filter((h) => !HIT.has(h)), "14 个钩子时刻都要真正触发过 action").toEqual([]);
 }, 120_000);
+
+// 加入 error 轮后（三种轮次等权重时）seed 20261129 找到的反例（当时 P10 未排除模型出错）：出错回合的 finishTurn 里插话，
+// core 硬退出不取队列 → 记账报 undelivered，且不进下一个任务的请求。固定下来，验证 V2 窗口被记账接住。
+it("steer during finishTurn of a model-error turn is reported undelivered and does not leak (frozen counterexample)", async () => {
+  const sc: Scenario = {
+    script: [{ kind: "error" }, { kind: "tools", n: 1, keys: [0, 0, 0] }],
+    actions: [{ turn: 0, at: "finishTurn", what: "steer" }],
+    steeringMode: "all", toolExecution: "parallel", finishTurnEndAt: null,
+  };
+  const r = await runScenario(sc);
+  expect(r.replies.map((x) => x.stopReason)).toEqual(["error", "stop"]);
+  expect(r.outcomes.get("S1")).toEqual(["undelivered"]);
+  expect(r.reqs.some((q) => q.users.includes("S1"))).toBe(false);
+  check(sc, r);
+});
