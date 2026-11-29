@@ -1,0 +1,34 @@
+{"id": "read-whole", "toolName": "read", "args": {"path": "billing.py"}, "setup": null, "why": "read(path) 25 次中 10 次；corpus 例 call_ddb5db1c1723449996c5d38e"}
+{"id": "read-abs-offset-limit", "toolName": "read", "args": {"path": "$WORKDIR/legacy.py", "offset": 6, "limit": 6}, "setup": null, "why": "read(path 绝对,offset,limit) 15 次；例 call_7ce2ac20cade4a11bb2254b4；中段截取，应带 [N more lines] 提示"}
+{"id": "read-limit-past-eof", "toolName": "read", "args": {"path": "legacy.py", "offset": 14, "limit": 50}, "setup": null, "why": "limit 越过文件尾（corpus 有 offset 2894 limit 200 形态）"}
+{"id": "read-offset-beyond-eof", "toolName": "read", "args": {"path": "audit.py", "offset": 100}, "setup": null, "why": "offset 超出文件尾 -> 错误文本"}
+{"id": "read-missing", "toolName": "read", "args": {"path": "nope.py"}, "setup": null, "why": "不存在文件 -> 错误文本"}
+{"id": "read-trunc-lines", "toolName": "read", "args": {"path": "big.txt"}, "setup": "seq 1 3000 > big.txt", "why": "超 2000 行 -> 行数截断提示"}
+{"id": "read-trunc-bytes", "toolName": "read", "args": {"path": "wide.txt"}, "setup": "python3 -c \"import sys; sys.stdout.write(('x'*99+'\\n')*1000)\" > wide.txt", "why": "1000 行×100B=100KB -> 50KB 字节截断提示"}
+{"id": "read-first-line-huge", "toolName": "read", "args": {"path": "oneline.txt"}, "setup": "python3 -c \"import sys; sys.stdout.write('y'*60000)\" > oneline.txt", "why": "首行超过 50KB -> 改用 bash 的提示"}
+{"id": "grep-pattern-only", "toolName": "grep", "args": {"pattern": "def normalize_name"}, "setup": null, "why": "grep(pattern) 2 次；例 call_248bb5cd556846dcb8b9d3e2"}
+{"id": "grep-file-path", "toolName": "grep", "args": {"pattern": "audit_event", "path": "$WORKDIR/orders.py"}, "setup": null, "why": "grep(path=文件) 例 call_d6ff5f1bc32343b68b037af1；文件路径时输出用 basename"}
+{"id": "grep-dir-alternation", "toolName": "grep", "args": {"pattern": "normalize_name|compute_total", "path": "$WORKDIR"}, "setup": null, "why": "grep(path=目录, 正则交替) corpus 有 'separability|separable'"}
+{"id": "grep-no-match", "toolName": "grep", "args": {"pattern": "def test.*nothing_here"}, "setup": null, "why": "无匹配 -> 'No matches found'（corpus 有）"}
+{"id": "grep-glob-ignorecase", "toolName": "grep", "args": {"pattern": "NORMALIZE_NAME", "glob": "*.py", "ignoreCase": true}, "setup": null, "why": "corpus 未出现，任务要求：glob + ignoreCase"}
+{"id": "grep-literal-context", "toolName": "grep", "args": {"pattern": "sum(items)", "literal": true, "context": 1}, "setup": null, "why": "literal + context 行格式（file-N- 前缀）"}
+{"id": "grep-match-limit", "toolName": "grep", "args": {"pattern": "^[0-9]+$", "path": "big.txt", "limit": 5}, "setup": "seq 1 3000 > big.txt", "why": "匹配上限提示"}
+{"id": "grep-long-line", "toolName": "grep", "args": {"pattern": "yyyy", "path": "oneline.txt"}, "setup": "python3 -c \"import sys; sys.stdout.write('y'*900+'\\n')\" > oneline.txt", "why": "单行超 500 字符截断提示"}
+{"id": "edit-single", "toolName": "edit", "args": {"path": "$WORKDIR/billing.py", "edits": [{"oldText": "    return compute_total(items, 0.2)", "newText": "    return compute_total(items, 0.25)"}]}, "setup": null, "why": "edit(path,edits[1]) 10 次；例 call_597e48e60d6548ba8f5cb0b6"}
+{"id": "edit-multi-disjoint", "toolName": "edit", "args": {"path": "legacy.py", "edits": [{"oldText": "    return name.strip()", "newText": "    return name.strip().lower()"}, {"oldText": "        return \"legacy notice for \" + user", "newText": "        return \"LEGACY notice for \" + user"}]}, "setup": null, "why": "一次调用多处不重叠替换"}
+{"id": "edit-duplicate", "toolName": "edit", "args": {"path": "legacy.py", "edits": [{"oldText": "normalize_name(", "newText": "norm("}]}, "setup": null, "why": "oldText 多处匹配 -> 拒绝"}
+{"id": "edit-not-found", "toolName": "edit", "args": {"path": "legacy.py", "edits": [{"oldText": "def does_not_exist():", "newText": "x"}]}, "setup": null, "why": "找不到 oldText"}
+{"id": "edit-legacy-newtext-only", "toolName": "edit", "args": {"newText": "    return 1\n"}, "setup": null, "why": "corpus 3 次失败的形态：只有 newText；例 call_f6a41b2d05f4434faeae43b8"}
+{"id": "edit-fuzzy-trailing-ws", "toolName": "edit", "args": {"path": "ws.py", "edits": [{"oldText": "x = 1\ny = 2", "newText": "x = 10\ny = 2"}]}, "setup": "printf 'x = 1   \\ny = 2\\n' > ws.py", "why": "文件行尾有空白、oldText 没有：pi 走模糊匹配"}
+{"id": "edit-fuzzy-smart-quote", "toolName": "edit", "args": {"path": "q.py", "edits": [{"oldText": "msg = 'hello'", "newText": "msg = 'bye'"}]}, "setup": "printf 'msg = \\xe2\\x80\\x98hello\\xe2\\x80\\x99\\n' > q.py", "why": "文件里是弯引号、oldText 是直引号：pi 模糊匹配"}
+{"id": "edit-crlf", "toolName": "edit", "args": {"path": "crlf.py", "edits": [{"oldText": "a = 1\nb = 2", "newText": "a = 1\nb = 3"}]}, "setup": "printf 'a = 1\\r\\nb = 2\\r\\n' > crlf.py", "why": "CRLF 文件：pi 先归一 LF 匹配，写回保留 CRLF"}
+{"id": "edit-edits-as-json-string", "toolName": "edit", "args": {"path": "audit.py", "edits": "[{\"oldText\": \"EVENTS = []\", \"newText\": \"EVENTS = list()\"}]"}, "setup": null, "why": "edits 被模型发成 JSON 字符串（prepareArguments 兼容）"}
+{"id": "write-overwrite", "toolName": "write", "args": {"path": "$WORKDIR/config.py", "content": "import json\n\n\ndef load_config(path):\n    return {}\n"}, "setup": null, "why": "write(path,content) 2 次；例 call_40e93b4c21d8420f8741240d"}
+{"id": "write-new-nested", "toolName": "write", "args": {"path": "pkg/sub/new_mod.py", "content": "X = 1\n"}, "setup": null, "why": "父目录不存在 -> 自动 mkdir -p"}
+{"id": "bash-cd-python", "toolName": "bash", "args": {"command": "cd $WORKDIR && python3 -c \"from billing import invoice_total; print(invoice_total([10, 20]))\""}, "setup": null, "why": "corpus 主形态 'cd /testbed && python -c ...'；例 call_9b88c6203b404f6ba2be0047"}
+{"id": "bash-nonzero-exit", "toolName": "bash", "args": {"command": "python3 -c \"import sys; print('out'); sys.stderr.write('boom\\n'); sys.exit(3)\""}, "setup": null, "why": "非零退出（corpus 16 次 isError 全是这类）；例 call_8a426b435d5e4bd6b27e58f8"}
+{"id": "bash-pipe-head", "toolName": "bash", "args": {"command": "seq 1 500 2>&1 | head -100"}, "setup": null, "why": "corpus 常见 '2>&1 | head -100'"}
+{"id": "bash-long-lines", "toolName": "bash", "args": {"command": "seq 1 3000"}, "setup": null, "why": "超 2000 行 -> 尾部截断 + 全文临时文件"}
+{"id": "bash-long-bytes", "toolName": "bash", "args": {"command": "python3 -c \"import sys; sys.stdout.write(('z'*99+'\\n')*1000)\""}, "setup": null, "why": "100KB/1000 行 -> 字节截断"}
+{"id": "bash-timeout", "toolName": "bash", "args": {"command": "echo start; sleep 5; echo never", "timeout": 1}, "setup": null, "why": "超时文本"}
+{"id": "bash-no-output", "toolName": "bash", "args": {"command": "true"}, "setup": null, "why": "无输出 -> '(no output)'"}

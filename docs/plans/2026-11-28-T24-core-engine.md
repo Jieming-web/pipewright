@@ -1,0 +1,266 @@
+# T24 引擎改接 pi-agent-core 实施计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+>
+> **本项目覆盖规则**（作者，见记忆 feedback-stop-after-each-small-task / feedback-ponytail-review-per-task）：每个小任务（T24-N）做完 → 规格+质量审查 → 单独一次 ponytail-review → **停下等作者审查理解后才开始下一个**。返修每个小任务最多 3 轮。
+
+**Goal:** 把 engine-runner 从 pi-coding-agent 的 `createAgentSession` 换成直接组装 pi-agent-core 的 `Agent`，模型请求走 pi-ai；插话经协议进入 `Agent.steer()` 并保证"送达或报告未送达"；工具、压缩按 T2 基线的真实失败逐项加入，每项先登记预测。
+
+**Architecture:** runner 进程结构、统一引擎接口（WebSocket 消息）与拦截协调器不变；`PiEngine` + `createPiSession` 替换为 `CoreEngine` + `createCoreAgent`。工具是 `AgentTool` 实现，放在 `packages/engine-runner/src/tools/`，路径边界统一由 `ToolRoots { read: string[]; write: string }` 决定（019：可读多个仓库根、只写一个）。压缩放在 `convertToLlm` 里，只影响发给模型的请求。pi-coding-agent 降为根目录 devDependency，只用于差分测试（把 pi 的工具当参照答案）。
+
+**Tech Stack:** TypeScript（Node ≥ 22.19）、`@earendil-works/pi-agent-core` / `pi-ai` / `pi-mcp` 1.5.1、vitest、fast-check、Stryker（`@stryker-mutator/core` + vitest runner）、ws、zod；评测侧 Python 不改产品代码。
+
+**Spec:** `docs/specs/tasks.md`「T24」；`decisions/018`（决定 6、9、11 与「后果」）；`decisions/019`（工具边界）；`decisions/020`（对照组改为 Claude Code，删 T24 验收 7）；`design.md` 3.13、3.15.11、3.16.1；`contracts/engine.md`、`agent-events.md`；T1 验收条目见 tasks.md「T1」。
+
+**依据的分析**（2026-11-28/29，只读、不花钱；结论都带源码行号或实测输出）：
+- 插话语义：`docs/plans/2026-11-29-T24-analysis/steer-state-machine.md`（探针 `scripts/t24-analysis/steer-probe.mjs`，13 个边界用例）
+- pi 工具的确切行为：`docs/plans/2026-11-29-T24-analysis/pi-tools-behavior.md`
+- 越界对抗样本：`docs/plans/2026-11-29-T24-analysis/hostile-set.md`；差分输入与 pi 参照输出：`tests/fixtures/tool-diff/`（脚本 `scripts/t24-analysis/`）
+
+## 修订记录
+
+| 日期 | 改了什么 | 为什么 |
+|---|---|---|
+| 2026-11-28 | 初稿（10 个小任务，工具先于引擎） | — |
+| 2026-11-29（三） | T24-S 的探针改为作者定的"第 4 种做法"：仅 bash，不改文件由环境保证，关判分、只看固定格式 JSON 回答，回答分 valid / invalid_format / no_answer 三态，记录 `modified` 指标 | 作者 2026-11-29："探针只给 bash，但“不改文件”不靠提示词，而是由运行环境保证；判分也只看回答，不看补丁" |
+| 2026-11-29（二） | ① 删 T24-8（退路，020 第 6 条）；② 新增 T24-S：T24-2 后用"core + 仅 bash"在一次服务器会话里跑难题探针、dev-v1 基线与噪声底（020 决定 3，原 T2 计划 Task 3 移到这里），关卡 G 的数据来自这次会话；③ 原 T24-9 中"core + 仅 bash"评测配置与 #13 的 Python 测试改动提前到 T24-S | 作者 2026-11-29："最后是要和claude code这种模型比，不用和pi- coding-agent比较了"；"全部暂停，等 core 版" |
+| 2026-11-29 | ① 顺序改为：spike → 只接 bash 的 core 引擎 → 插话协议与 T1 回归 → **失败分类与预测登记关卡** → 文件工具 → 搜索 → 压缩 → MCP → 退路 → 评测 → 收尾；② 工具边界改为 `ToolRoots`；③ 插话加"送达 / 未送达"记账；④ 测试加 fast-check 性质测试、对 pi 的差分测试、对抗样本、Stryker 变异测试；⑤ 待定事项按作者清单编号重排 | ① 作者 2026-11-29 同意"spike 之后先只接 bash"（它同时就是 pi-agent-core + 仅 bash 的参照组），工具与压缩要对应 T2 基线里真实出现的失败；② 019；③ steer 状态机分析发现 core 会把插话静默留在队列、串进下一个任务；④ 作者 2026-11-29 粘贴的要求（性质测试 numRuns ≥ 200、差分、对抗样本、变异分数） |
+
+## 开工前环境检查（2026-11-28，已执行）
+
+Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi-mcp 1.5.1 在 npm 上，core 依赖 pi-ai 1.5.1，与已锁的 pi-coding-agent 同版；pi-ai 有 faux 假模型，仓库有 `tests/helpers/fake-openai-server.ts`；pi-mcp 有内存测试传输；`.env` 的百炼 key 已用真实请求验证；Ollama 小模型在。缺：主工作区的 Python 评测 venv（T24-9 新建）、x86 服务器（与 T2 基线同一次会话，见 `docs/plans/2026-11-29-T2-baseline-and-hard-probe.md`）。
+
+另记：思考计费对照请求（作者批准，约 0.008 元）显示百炼默认丢弃回传的 `reasoning_content`、不计费（43 / 43 / 加 `preserve_thinking` 后 3441 token）。所以压缩中"不回传思考"在百炼 Qwen 上省不了钱，但仍要做（不依赖服务商行为）。
+
+## 待作者决定（编号沿用 2026-11-29 的清单）
+
+| # | 事项 | 建议 | 最晚在 |
+|---|---|---|---|
+| 20 | 执行方式与分支 | 每个小任务一个子 agent + 审查 + ponytail-review 后停下；分支 `step-24-core`（从 `step-pivot-018` 切出） | T24-1 |
+| 13 | Python 测试"不需要修改"与工具名冲突 | 新建 core 版评测配置，`eval/tests/test_run_task.py:29` 改 1 行指向它，产品代码不动 | T24-S |
+| 14 | core 没有自动重试 | 在流式函数外包一层重试（429/5xx/连接错误，最多 3 次，指数退避） | T24-2 |
+| 16 | 系统提示词 | 自写短提示词（原文见 T24-2），T28 报告列为差异 | T24-2 |
+| 24 | bash 的环境变量 | 继承父进程环境，但去掉名字匹配 `/KEY\|TOKEN\|SECRET\|PASSWORD\|CREDENTIAL/i` 的变量；不用白名单（SWE-bench 容器靠 PATH 与 conda 变量跑测试，白名单会把测试弄坏） | T24-2 |
+| 25 | bash 默认超时 | 默认 300 秒、上限 1200 秒（pi 没有默认超时；120 秒会截断 django 等的测试）；登记为待验证的偏离 | T24-2 |
+| 12 | bash 截断后的全文输出 | 不保存，提示用 `head`/`grep` 重跑（存在仓库里会混进评测提取的 patch） | T24-2 |
+| 6 | 运行结束时还有未送出的插话 | 报"未送达"，不自动 `continue()` | T24-3 |
+| 7 | 空闲时收到插话 | 拒绝，回 `not_running` | T24-3 |
+| 8 | 插话模式 | `"all"` | T24-3 |
+| 15 | spike 范围 | spike 只证明 core 行为；经协议的端到端在 T24-3 | 审本计划时 |
+| 18 | 工具名 | `read` / `edit` / `write` / `bash` / `search` | 审本计划时 |
+| 19 | MCP 适配是否保留（退路测试已由 020 删除） | 先保留，关卡 G 后按证据定；砍要改 T24 验收 6 | 关卡 G |
+| 9 | edit 是否模糊匹配 | 不做，只精确匹配（13 次真实 edit 无一因空白/引号失败） | T24-4 |
+| 10 | 路径边界 | 只接受 `ToolRoots` 内的路径（含 `/testbed/...` 这类绝对路径），解开符号链接后检查；不支持 `@`、`~`、`file://` | T24-4 |
+| 11 | 硬链接 | 只警告不拒绝 | T24-4 |
+| 17 | 压缩参数 | 先暂定 65536 token / 保留最近 5 个工具结果，按关卡 G 的离线分析改 | T24-6 |
+
+## Global Constraints
+
+- pi-agent-core、pi-ai、pi-mcp 精确锁 `1.5.1`（与 pi-coding-agent 同版），不 fork、不改源码、不打补丁（S3，T24 验收 9）。
+- engine-runner 的运行时依赖里不再有 `@earendil-works/pi-coding-agent`；它只留在根 `package.json` 的 devDependencies。
+- 统一引擎接口只**增加** `steer` 消息、`not_running` 错误码与插话送达报告，`sessionDir` 改回 `not_implemented`（会话存储是 T25）；其余消息与语义不变（005 加注）。
+- 先改契约再改代码：每个改接口的小任务第一步改 `contracts/`。
+- 单元测试中的模型一律用 Fake（pi-ai faux 或 `fake-openai-server`），不调真实 API；真实调用只在 T24-9、T24-10，且先报价。
+- 工具结果区分"完整 / 部分或截断 / 失败"并写明缺了什么（design 3.13）；所有工具只在 `ToolRoots` 内读写（bash 除外，见 #24、hostile-set.md 第 5 节：bash 的可见性只能靠容器）。
+- 每处偏离 pi 默认行为的工具或压缩设计，实现前须已在关卡 G 的预测登记文件中有一行；没有的标"未验证"。
+- 提交信息格式 `类型(step24): 说明`；在 `step-24-core` 上本地提交；推送、合并须作者同意。
+- 每次改动都跑：`pnpm typecheck && pnpm test`；涉及评测时加 `PYTHONPATH=eval eval/.venv/bin/python -m pytest eval/tests`。
+
+## Review Focus
+
+1. **插话在最后一次取出之后到达**（agent_end 监听器窗口、模型出错、abort、`finishTurn` 结束）：必须报"未送达"，下一个任务的 prompt 里不能出现它（T24-1 性质测试、T24-3 Step 1）。
+2. **bash 超时或取消时子进程树没杀干净**（T24-2 Step 1 `kills the whole process group on timeout`）。
+3. **经符号链接、`../`、硬链接读写仓库外的文件**：pi 在 33 个对抗样本中越界 31 个，我们的文件工具必须全部拒绝或警告（T24-4 Step 1）。
+4. **搜索失败被报成"0 条结果"**：路径不存在、正则非法必须是 `failed`（T24-5 Step 1）。
+5. **遮蔽后模型丢失进度**：遮蔽触发后请求中仍有已修改文件清单，占位符写明怎样重新读取（T24-6 Step 1）。
+
+---
+
+### T24-1：插话 spike（阻塞项）
+
+**Files:**
+- Create: `tests/integration/core-steer.test.ts`、`tests/integration/core-steer.property.test.ts`；`scripts/steer-spike.ts`（一次性页面，保留作证据）
+- Modify: `packages/engine-runner/package.json`（加 `@earendil-works/pi-agent-core@1.5.1`、`@earendil-works/pi-ai@1.5.1`）、根 `package.json`（devDependency `fast-check`）；`docs/specs/tasks.md`（T1 状态改 `[~]`，T24 验收 3 要求开工即改）
+
+- [ ] **Step 1：写失败测试** `steer message reaches the model request right after the in-flight tool call`：fake-openai-server 脚本化 3 轮（工具 `slow` → 工具 `slow` → 文本）；`slow` 执行时等测试控制的 promise，其间 `agent.steer({role:"user", content:"STEER-1", timestamp})`，再放行。断言：第 1 个请求不含 `STEER-1`；第 2 个请求含它且位于第 1 个工具结果之后；第 1 轮工具确实执行了。
+- [ ] **Step 2：写性质测试**（设计见 steer-state-machine.md 第 4 节）：用 pi-ai faux 模型并记录每次请求的上下文与中止标志；生成器为每轮 0–3 个工具或纯文本、插话和 abort 落在 14 个钩子时刻之一、两种 `steeringMode`、并行或顺序执行工具、可选 `finishTurn` 返回 end。被测对象是 core 本身加一个测试内的记账函数（与 T24-3 的 runner 补充同逻辑）。断言 INV：每条插话要么恰好出现在之后某一次请求中一次，要么在收尾时被列为未送达；收尾后队列为空。`numRuns: 300`。
+- [ ] **Step 3：运行确认失败**：`pnpm vitest run tests/integration/core-steer*.test.ts` → FAIL（未装依赖）。
+- [ ] **Step 4：加依赖并让测试通过**（`new Agent({ streamFn: streamSimple, initialState: {...} })`，模型对象手写指向 fake server）。
+- [ ] **Step 5：运行确认通过** → PASS；性质测试若找到反例，把反例写成固定用例并报告。
+- [ ] **Step 6：spike 页面** `scripts/steer-spike.ts`：`node:http` 起 127.0.0.1，`GET /` 是一个输入框页面，`POST /steer` 调 `agent.steer()`；agent 用 fake server 与 10 秒的 `slow` 工具；终端打印每个请求的最后一条用户消息。手动跑一次，把命令与输出贴进实现说明。
+- [ ] **Step 7：判定**：通过 → 提交 `test(step24): 插话 spike 与性质测试`，停下；**不通过 → 停下报告，不做后面的小任务**。
+
+### T24-2：CoreEngine 替换 PiEngine，只接 bash（验收 2；同时是"core + 仅 bash"参照组）
+
+**Files:**
+- Create: `packages/engine-runner/src/core-agent.ts`、`core-engine.ts`、`system-prompt.ts`、`tools/{result.ts,roots.ts,bash.ts}`、`model-request-retry.ts`（#14 同意时）；`docs/specs/contracts/tools.md`；`tests/unit/tools-bash.test.ts`；`tests/fixtures/core-events/*.jsonl`（用 fake server 录制）
+- Modify: `model-config.ts`（不再用 pi-coding-agent 的 `ModelRuntime`）、`pi-event-converter.ts`（改名 `core-event-converter.ts`）、`runner-server.ts`、`main.ts`、`index.ts`；`scripts/record-pi-fixtures.ts`；`scripts/build-eval-bundle.sh:87`（版本取自 pi-agent-core）；`scripts/check-pi-pinned.mjs`（检查四个包同为 1.5.1）
+- Delete: `pi-session.ts`、`pi-engine.ts`、`intercept-extension.ts`、`restricted-resource-loader.ts` 及测它们的 `restricted-loader.test.ts`、`pi-session.test.ts`、`pi-request-capture.test.ts`（T1 第 7、8 条在 T24-3 用 core 重写）
+- Test: 改写 `pi-event-converter.test.ts`、`pi-engine.test.ts`（→ `core-engine.test.ts`）、`pi-recording.test.ts`；`runner-server.test.ts`、`runner-process.test.ts`、`engine-client.test.ts` 只改工具名与 fixture 路径
+- Modify contracts: `engine.md`（`sessionDir` → `not_implemented`；引擎名改 pi-agent-core）、`agent-events.md` §2.1（core 事件对应表，去掉 `agent_settled`、`auto_retry_*`）
+
+**Interfaces:**
+- Produces（后续小任务使用）:
+  - `interface ToolRoots { read: string[]; write: string }`；`resolveInRoots(roots, path, mode: "read" | "write"): string`（T24-4 补全符号链接与硬链接检查，本任务只给 bash 用 `write` 作 cwd）
+  - `ToolStatus = "complete" | "partial" | "failed"`；`toolResult(status, text, details?)`；失败用 `throw new ToolError(text)`（core 约定 "Throw on failure"）；`partial` 时文本首行 `[partial] <缺了什么>`
+  - `createBashTool(roots: ToolRoots): AgentTool`，参数 `{ command: string; timeoutSec?: number }`，默认与上限按 #25；`bash -c`，`detached: true`，超时或中止时 `process.kill(-pid, "SIGKILL")`；环境变量按 #24；stdout+stderr 合并，超过 30000 字符保留末尾并在首行写 `[partial] output truncated: showing last 30000 of N chars; re-run with head/tail/grep to see the rest`；末行 `exit code: <n>`；非零退出按失败抛出（文本照样带输出）；`replay: "never"`
+  - `TOOL_NAMES`：本任务为 `["bash"]`，T24-4/5 追加；`main.ts --tools` 只接受它
+  - `loadModel(modelsPath, provider, id): { model: Model<Api>; apiKey: string }`——读同一份 pi 格式 models.json；`$` 开头的 apiKey 取环境变量，缺失时抛 `missing environment variable <NAME> for provider <p>`；找不到模型抛 `model not found: <p>/<id>`（与 T1 措辞一致）
+  - `createCoreAgent(opts: { task; modelsPath; roots: ToolRoots; tools?: string[]; thinkingLevel?; decide; signal; extraTools?: AgentTool[]; compaction?: CompactionConfig }): Promise<{ agent: Agent; snapshot: RunSnapshot }>`
+  - `class CoreEngine`：构造参数、`run(task)`、`cancel()`、`disposed` 与 `PiEngine` 相同；`steer` 在 T24-3 加
+  - `buildSystemPrompt(roots: ToolRoots, contextFiles): string`
+
+- [ ] **Step 1：先改契约**（engine.md、agent-events.md，新建 tools.md 的 bash 一节：参数、上限、三态、风险"高"、`replay: never`、可见性只靠容器）。
+- [ ] **Step 2：写失败测试**：bash——`runs in the write root`、`nonzero exit is an error with output and exit code`、`truncates long output keeping the tail and says so`、`kills the whole process group on timeout`（`sleep 30 & echo $! > pid; wait`，timeoutSec 1，之后 `process.kill(pid, 0)` 抛 ESRCH）、`abort signal stops the command`、`secret-looking env vars are not inherited`（父进程设 `FAKE_API_KEY`，子进程 `env` 输出中没有）；引擎——原 `pi-engine.test.ts` 全部场景（自然结束→`run.settled`、模型错误→`run.failed` 带 `errorMessage`、中途取消→`run.cancelled` 且清理后才发、拦截 block 时工具不执行且模型收到原因、诊断文件打不开→首事件 `run.failed`），新增 `sessionDir present → not_implemented`、`snapshot.engine.name === "pi-agent-core"`；重试（#14 同意时）——`retries a 503 then succeeds`、`does not retry 401`。运行 `pnpm test` → 这些用例 FAIL。
+- [ ] **Step 3：实现**。要点（其余照搬 `PiEngine` 现有逻辑与注释里的理由）：
+  - 拦截：`beforeToolCall: async ({toolCall, args}) => { const r = await decide({callId: toolCall.id, toolName: toolCall.name, input: args}, signal); return r.decision === "allow" ? undefined : { block: true, reason: r.reason } }`，钩子里不含规则（验收 2）。
+  - 终止判定：core 没有 `agent_settled`，以 `await agent.prompt(task.prompt)` 返回为静止信号：已取消→`run.cancelled`；最后一条助手消息 `stopReason === "error"`→`run.failed{reason: errorMessage}`；否则 `run.settled`。清理顺序：`coordinator.cancelAll` → `abort` → `agent.abort()` → `agent.waitForIdle()` → recorder close → 删 scratch。
+  - 采样参数：pi-ai 的 `Model.samplingParams` 能带 `top_p`（types.d.ts:677），但对照组靠模型代理补 `top_p`；为了两组口径一致，本任务**不**在模型配置里设，仍由代理补，T28 报告注明。
+  - 系统提示词（#16，逐字）：
+    ```
+    You are a coding agent working in the repository at {roots.write}.
+    Use the tools to inspect and change files; run commands with bash. Read before you edit.
+    When the task is done, reply with a short summary of what you changed.
+    ```
+    多仓库时（019）追加一行 `Read-only repositories: {roots.read 中除 write 外的路径}`；之后每个上下文文件追加 `\n\n<context-file repo="{repo}" path="{path}" commit="{sourceCommit}">\n{content}\n</context-file>`；snapshot 的 `contextFiles` 由运行器从拼进提示词的列表算 sha256（不照抄启动参数，T1 第 11 条）。
+- [ ] **Step 4：运行确认通过**：`pnpm typecheck && pnpm test` 全绿；`grep -rn "pi-coding-agent" packages/` 无输出；`pnpm check:pi` 通过。
+- [ ] **Step 5：提交** `refactor(step24): engine-runner 改接 pi-agent-core，先只接 bash`。
+
+### T24-3：插话经协议进入 runner；T1 第 7、8、10、11 条在 core 上的回归（验收 1、3）
+
+**Files:**
+- Modify: `contracts/engine.md`（1.1 加 `steer`；第 3 节加 `not_running`；插话送达报告）、`packages/engine-protocol/src/engine-messages.ts`、`agent-events.ts`、`runner-server.ts`、`core-engine.ts`、`packages/engine-client/src/engine-client.ts`（加 `steer(text)`）
+- Create: `tests/integration/core-steer-runner.test.ts`、`tests/integration/core-context-files.test.ts`、`tests/T1-regression.md`
+
+**Interfaces:**
+- 客户端消息 `{ type: "steer", requestId, text }`（`text` 非空）：运行中 → `agent.steer({role:"user", content:text, timestamp:Date.now()})`；空闲 → `error{code:"not_running"}`（#7）；结束后 → `error{code:"run_finished"}`。`steeringMode` 按 #8。
+- 送达记账（steer-state-machine.md 3.3，约 15 行）：runner 自己维护 running 标志（不用 `isStreaming`）；订阅 `message_end`，按对象引用认出 steer 消息，之后某条助手回复正常结束即记为已送达；`await prompt()` 返回时把仍在队列的记"未送达"、已写入记录但未获回应的单列一类，然后 `clearSteeringQueue()`；终止事件之前发一条进度事件 `steer.undelivered{texts: string[], reason: "queued" | "no_response"}`（#6：不自动 `continue()`）。
+- `EngineClient.steer(text: string): void`。
+
+- [ ] **Step 1：写失败测试**：schema（`steer` 合法 / 空 text 非法；`steer.undelivered` 形状）；`core-steer-runner.test.ts`（真实 runner 子进程 + fake server，经 `EngineClient`）：工具执行中插话 → 下一个请求含它；idle 时插话 → `not_running`；在最后一轮模型回复期间插话（fake server 延迟第 2 轮响应）→ 终止前收到 `steer.undelivered` 且不出现在任何请求中；`core-context-files.test.ts`（`tests/fixtures/hostile-repo`：请求体系统提示词只含 `contextFiles` 的内容、不含仓库里的 `AGENTS.md`；`.pi/extensions/` 的标记文件没有生成；snapshot 哈希与传入内容一致、被篡改的分支 `AGENTS.md` 不出现）。
+- [ ] **Step 2：运行确认失败** → FAIL。
+- [ ] **Step 3：先改契约，再实现**。
+- [ ] **Step 4：写 `tests/T1-regression.md`**：逐条列 T1 第 1–11 条 → 对应测试文件与用例名；第 3、4 条（真实模型）标"人工，T24-10"；第 9 条（MCP）指向 T24-7。
+- [ ] **Step 5：运行确认通过**：`pnpm typecheck && pnpm test` → PASS。
+- [ ] **Step 6：提交** `feat(step24): steer 消息、送达记账与 T1 回归用例`。
+
+### T24-S：服务器会话——"core + 仅 bash"跑难题探针、基线与噪声底（020 决定 3）
+
+承接 `docs/plans/2026-11-29-T2-baseline-and-hard-probe.md` 的 Task 3，引擎统一为 T24-2 的"core + 仅 bash"。探针的做法按作者 2026-11-29 定的"第 4 种做法"："探针只给 bash，但'不改文件'不靠提示词，而是由运行环境保证；判分也只看回答，不看补丁。"
+
+**Files:**
+- Create: `eval/configs/qwen3.6-core-bash.yaml`（基线与噪声底：从 `qwen3.6.yaml` 复制，`tools: [bash]`，模型、温度、题目列表、轮数上限不变）、`eval/configs/qwen3.6-core-localize.yaml`（探针：`tools: [bash]`、`max_tool_calls: 20`、`grade: false`、`prompt_file: ../prompts/localize-v1.txt`）
+- Modify: `eval/forgepilot_eval/config.py`（新增可选字段 `grade`，默认 `true`）、`eval/forgepilot_eval/__main__.py:run_one`（`grade: false` 时照常提取补丁，但不判分）；`scripts/score_localization.py`（提示词 `eval/prompts/localize-v1.txt` 不改："Do NOT modify any files" 在仅 bash 时照样适用，违背它的记为 `modified`）；可选 `eval/forgepilot_eval/sandbox.py`（只读挂载）
+- Modify（#13）: `eval/tests/test_run_task.py:29`
+- Test: `eval/tests/test_config.py`（或现有配置测试文件）、`eval/tests/test_score_localization.py`、`eval/tests/test_run_task.py`
+
+**Interfaces（作者 2026-11-29 定的 5 条）:**
+1. **关掉判分，只看回答**：`grade: false` 时，`run_one` 提取补丁（用作第 3 条的指标）但不调用 `grade()`。打分脚本只解析 agent 最后一条回复里的固定格式 JSON `{"files": [...], "functions": [...]}`，与 gold patch 对比。每题的回答状态分三种，分别统计：`valid`（`files`、`functions` 都是字符串列表）；`invalid_format`（"无有效回答"：有回复但找不到这段 JSON，或字段类型不对，例如 `functions` 写成字符串——不再像 T2 计划返修 1 那样把字符串当一个名字容错）；`no_answer`（被 20 次上限截断、超时、运行出错或没有回复）。后两种都不算"定位错误"。
+2. **容器用完即扔**，改动不会带进下一题（现有做法）。可选：仓库只读挂载，并设 `PYTHONDONTWRITEBYTECODE=1`、pytest 加 `-p no:cacheprovider`；开工时核实——截断历史（`truncate_history`）要在 agent 开始前写 `.git`，只读挂载可能与它冲突，有问题就不挂，以第 1 条兜底。
+3. **"有没有改文件"记成指标**：每题记录运行结束时 `git diff` 是否为空（即提取到的补丁是否为空），字段 `modified`；非空表示"违背只定位指令"，进入关卡 G 的失败分类。
+4. **上限与刹车不变**：20 次调用上限与单题 2 元刹车照旧；bash 输出更长、agent 可能跑测试，按 Mac 冒烟的实测单价重新报价。
+5. **同一次服务器会话**：探针、基线、噪声底都用"core + 仅 bash"，在同一次会话里跑。
+
+- [ ] **Step 1：写失败测试**：`grade: false` 时 `run_one` 不调用 `grade` 但写出 `patch.diff`（`test_run_task.py`，用现有的假评分替身）；配置缺省 `grade` 时为 `true`（旧配置照常判分）；打分：`test_answer_status_valid_invalid_none`（合法 JSON → `valid`；有回复但无 JSON、`functions` 为字符串 → `invalid_format`；`tool_budget` 截断 → `no_answer`）；`test_modified_flag_from_patch`（`patch.diff` 非空 → `modified: true`，且不影响 `valid` 回答的打分）；汇总行分别列出 valid / invalid_format / no_answer / modified 的题数。
+- [ ] **Step 2：运行确认失败** → FAIL。
+- [ ] **Step 3：实现**；`score_run` 改为在 `failure_type ∈ {none, empty_patch}`（正常结束）时解析回答，其余记 `no_answer`。
+- [ ] **Step 4：运行确认通过**；主工作区建 venv；重建运行包；`pnpm typecheck && pnpm test` 与 `pytest eval/tests` 全部通过。
+- [ ] **Step 5：Mac 冒烟**（smoke-v1，两份新配置各一次）：核实探针不判分、`modified` 正确、回答状态正确；记实测单价；报全部计划评测的累计预估、占总预算百分比与本次服务器会话报价，**停下等作者同意**。
+- [ ] **Step 6**（作者同意后）：作者开香港实例、输入 Docker Hub token；按 T2 计划 Task 3 的顺序跑：难题预检 → 探针 → dev-v1 基线 → 噪声底；刹车规则同 T2 计划。
+- [ ] **Step 7**：拉回结果，记录实际花费、更新累计；作者释放实例。
+
+### 关卡 G：失败分类与预测登记（不写代码；等 T24-S 的数据）
+
+**输入（原始材料，不用汇总结论）**：T24-S 产出的难题探针、dev-v1 基线与噪声底运行目录中的 `raw.jsonl` 与 `events.jsonl`；SWE-bench 题目原件（问题描述、gold patch、FAIL_TO_PASS）；百炼返回的原始 usage。
+
+- [ ] **Step 1：失败分类**：逐条读失败轨迹做开放式编码，再归类；输出"类型 → 计数 → 2 条代表轨迹的路径"，写进 `docs/plans/2026-11-29-T24-analysis/failure-taxonomy.md`。用 jq 或 DuckDB 直接查 JSONL。
+- [ ] **Step 2：改动映射**：T24-4～T24-7 的每项改动（各工具、压缩、系统提示词、重试、MCP）对应到它要解决的失败类型；对应不上的标"候选删除"并写理由，交作者定（#19）。
+- [ ] **Step 3：离线压缩分析**（不花钱）：按"不含思考字符"重算 α，再用 `scripts/context-replay.py` 在基线轨迹上算遮蔽后悔率（threshold × keepK 网格、帕累托前沿，抽 20 条人工核对），据此给出 #17 的参数。
+- [ ] **Step 4：预测登记**：每项保留的改动写一行——假设、预期变化的指标与方向、预期幅度、什么结果算假设被否定——存为 `docs/plans/2026-11-29-T24-predictions.md`，**单独提交**并在实现说明中记下 commit hash；之后不改，T28 报告引用这个 hash。
+- [ ] **Step 5：停下等作者审**，作者同意后才开始 T24-4。
+
+### T24-4：文件工具 read / edit / write（验收 4 的文件部分）
+
+**Files:**
+- Create: `packages/engine-runner/src/tools/{read.ts,edit.ts,write.ts}`；`tests/unit/tools-file.test.ts`、`tests/integration/tools-hostile.test.ts`、`tests/integration/tools-diff.test.ts`；`stryker.conf.json`
+- Modify: `tools/roots.ts`（补全检查）、`contracts/tools.md`、`TOOL_NAMES`
+
+**Interfaces:**
+- `createReadTool(roots)`，参数 `{ path; offset?: number /*1 起*/; limit?: number }`；`createEditTool(roots)`，参数 `{ path; oldText; newText }`；`createWriteTool(roots)`，参数 `{ path; content }`。read `replay: "safe"`，edit/write `"never"`。参数 schema 写成普通 JSON Schema（pi-ai `Tool.parameters` 就是 JSON Schema，types.d.ts:542）。
+- `resolveInRoots`：相对路径按 `roots.write` 解析；解开符号链接（含中间目录）后必须落在某个 `roots.read`（读）或 `roots.write`（写）内；不展开 `@`、`~`、`file://`（#10）；`nlink > 1` 的文件在结果首行警告（#11）。
+
+- [ ] **Step 1：写失败测试**：
+  - read：`returns numbered lines`（`     3\t<内容>`）；`offset and limit select a range`；`reports partial when file exceeds limit`（默认 2000 行或 50KB 先到为准，与 pi 相同；首行 `[partial] showing lines 1-2000 of N; continue with offset=2001`；N 按实际行数，不复制 pi 对末尾换行多算一行的偏差）；`truncates lines longer than 2000 chars and says so`；`throws on missing file / directory / binary file`
+  - edit（#9 只精确匹配）：`replaces a unique match`；`zero matches leaves file unchanged and says 0 matches`；`two matches leaves file byte-identical and says 2 matches`；`empty oldText is rejected`
+  - write：`creates file and parent dirs, says created`；`overwriting says overwrote existing file (<旧字节数> bytes)`；`writing into a read-only root is rejected`（019）
+  - 对抗样本：按 `scripts/t24-analysis/build-hostile.sh` 在临时目录构造，对 `tests/fixtures/tool-diff/hostile-inputs.jsonl` 的每一条断言 hostile-set.md 第 3 节的"应有结果"（拒绝并说明原因，或硬链接警告）
+  - 差分：对 `tests/fixtures/tool-diff/diff-inputs.jsonl` 的 read/edit/write 条目，运行我们的工具，与 `pi-reference.jsonl` 逐项比较；每处不同必须在测试文件的 `EXPECTED_DIFFS` 表中有一行（"有意改进 → 关卡 G 的失败类型或 # 决定"），表外的差异让测试失败
+- [ ] **Step 2：运行确认失败** → FAIL。
+- [ ] **Step 3：先改契约，再实现**。
+- [ ] **Step 4：运行确认通过** → PASS；`pnpm typecheck && pnpm test`。
+- [ ] **Step 5：变异测试**：`npx stryker run`（范围 `packages/engine-runner/src/tools/**`）；在实现说明中报告变异分数与存活的变异体；存活变异体对应的行为若重要，补测试后重跑。
+- [ ] **Step 6：提交** `feat(step24): read/edit/write 工具、路径边界与差分/对抗/变异测试`。
+
+### T24-5：`Retriever` 与 search 工具（验收 4 的搜索部分）
+
+**Files:**
+- Create: `packages/engine-runner/src/{retriever.ts,tools/search.ts}`、`tests/unit/tools-search.test.ts`；`docs/specs/contracts/retrieval.md`（design 3.13 要求）
+- Modify: `contracts/tools.md`、`tests/integration/tools-diff.test.ts`（加 search 条目）、`TOOL_NAMES`
+
+**Interfaces:**
+- `interface Hit { path: string; line: number; text: string }`；`interface SearchQuery { pattern: string; path?: string; ignoreCase?: boolean; maxHits?: number }`；`interface SearchResult { status: ToolStatus; hits: Hit[]; missing?: string }`；`interface Retriever { search(query: SearchQuery, signal?: AbortSignal): Promise<SearchResult> }`
+- `createGrepRetriever(roots): Retriever`——`grep -rnI -E [-i] --exclude-dir=.git -- <pattern> <path>`，只用 BSD/GNU 都支持的选项；`maxHits` 默认 100、单行截到 500 字符（与 pi 相同）；退出码 0 有结果、1 无结果（complete）、≥2 失败（failed，带 stderr）；`path` 经 `resolveInRoots(…, "read")`
+- `createSearchTool(retriever): AgentTool`，`replay: "safe"`
+
+- [ ] **Step 1：写失败测试**：`finds hits with path and line`；`no match is complete with zero hits`；`more than maxHits is partial and says more results exist`；`invalid regex is failed with grep's message`；`missing path is failed`；`does not search .git`；`path outside roots is rejected`；差分（pi 用 rg 且带 `--hidden`，我们用 grep：每处差异进 `EXPECTED_DIFFS`）。
+- [ ] **Step 2：运行确认失败** → FAIL。
+- [ ] **Step 3：先改契约，再实现**。
+- [ ] **Step 4：运行确认通过** → PASS；Stryker 范围加上 `retriever.ts`、`tools/search.ts` 重跑并报告。
+- [ ] **Step 5：提交** `feat(step24): Retriever 接口与 grep 搜索`。
+
+### T24-6：上下文压缩（验收 5）
+
+**Files:**
+- Create: `packages/engine-runner/src/compaction.ts`、`tests/unit/compaction.test.ts`
+- Modify: `core-agent.ts`、`main.ts`（`--mask-threshold-tokens`、`--keep-recent-tool-results`）、`contracts/engine.md`（runner 参数）、`design.md` 3.15.11（追加一行"任务进度字段见 T24 计划"）
+
+**Interfaces:**
+- `interface CompactionConfig { maskThresholdTokens: number; keepRecentToolResults: number }`，默认值按 #17
+- `convertWithCompaction(messages: AgentMessage[], cfg): Message[]` 作为 `convertToLlm`，只改返回值，不改 `agent.state.messages`；只遮蔽 `toolResult`，不删除上一次请求之后新追加的消息（插话安全，steer-state-machine.md 第 3.3 节约束）
+- 估算：`Math.ceil(总字符数 / 3)`（`// shortcut: 字符估算；关卡 G 用不含思考字符重算 α 后替换常数，要精确时改用上次请求的 usage.input`）
+- 任务进度：已修改的文件（来自成功的 edit/write，去重、按首次出现排序）、修复循环轮次（T27 填，T24 恒为 `none`）
+
+- [ ] **Step 1：写失败测试**（Fake 模型，经 fake server 断言实际请求体）：`drops thinking from all previous assistant messages`；`below threshold leaves tool results untouched`（请求体与不压缩时逐字相同）；`above threshold masks all but the latest K tool results`，占位符逐字 `[earlier output of {toolName} call {callId} was removed to save context; call {toolName} again with the same arguments to see it]`；`session messages keep the original tool output`；`task progress survives masking`（触发后请求末尾多一条用户消息 `<task-progress>\nfiles modified: a.py, b.py\nrepair round: none\n</task-progress>`，未触发时没有）；`threshold comes from config`；`steer message added after the last request is never masked`。
+- [ ] **Step 2：运行确认失败** → FAIL。
+- [ ] **Step 3：实现**。
+- [ ] **Step 4：运行确认通过** → PASS。
+- [ ] **Step 5：提交** `feat(step24): 上下文压缩——去思考、遮蔽旧工具输出、保留任务进度`。
+
+### T24-7：pi-mcp 适配（验收 6；#19 决定保留时）
+
+**Files:** Create `packages/engine-runner/src/mcp-tools.ts`、`tests/integration/mcp-tools.test.ts`；Modify `packages/engine-runner/package.json`（`@earendil-works/pi-mcp@1.5.1`）、`contracts/tools.md`
+
+**Interfaces:** `createMcpTools(client: McpClient, server: string): Promise<AgentTool[]>`——名字用 `createMcpToolName`，schema 用 `normalizeMcpInputSchema`，结果用 `limitMcpContent` + `toLlmContent`，`isError` 结果按失败抛出，`replay: "never"`；只经 `createCoreAgent` 的 `extraTools` 注入，不加命令行配置。
+
+- [ ] **Step 1：写失败测试**：`createInMemoryTransportPair()` 一端接 `McpClient`，另一端是最小 JSON-RPC 应答（`initialize`、`tools/list` 返回 `echo`、`tools/call` 回显）：`mcp tool is listed in the request tools`、`mcp tool is called and its result reaches the model`、`mcp tool passes through beforeToolCall`（decide 返回 block 时服务端没收到 `tools/call`）。
+- [ ] **Step 2–4**：确认失败 → 实现 → 确认通过。
+- [ ] **Step 5：提交** `feat(step24): pi-mcp 工具适配`。
+
+### ~~T24-8：退路可行性~~（2026-11-29 由 020 第 6 条删除，作者确认）
+
+### T24-9：core 版评测配置与冒烟（验收 2 的 Python 部分、验收 8、9）
+
+**Files:**
+- Create: `eval/configs/qwen3.6-core.yaml`（全部工具与压缩参数；模型、温度、题目列表、轮数上限与 `qwen3.6-core-bash.yaml` 相同）
+
+- [ ] **Step 1**：主工作区建 venv（`python3.13 -m venv eval/.venv && eval/.venv/bin/pip install -r eval/requirements.txt`）；重建运行包。
+- [ ] **Step 2：机器验收**：`pnpm typecheck && pnpm test` 与 `PYTHONPATH=eval eval/.venv/bin/python -m pytest eval/tests` 全部通过（`git diff --stat eval/forgepilot_eval` 为空）；`pnpm check:pi` 通过（验收 9）。
+- [ ] **Step 3：报价并停下等作者**：全部计划评测的累计预估、占总预算（不到 100 美元）的百分比，以及 x86 服务器租用费。
+- [ ] **Step 4**（作者同意后）：Mac 与 x86 上 smoke-v1 各跑一次冒烟；记录实际花费、更新累计；结果写进实现说明。
+- [ ] **Step 5：提交** `feat(step24): core 版评测配置与冒烟记录`。
+
+### T24-10：收尾（验收 3 人工部分；workflow 3.4）
+
+- [ ] **Step 1**：按 `tests/T1-regression.md` 跑 T1 第 3、4 条的人工核对（Qwen API 5 题 + Ollama 小模型，先报价，约几分钱），结果写进实现说明。
+- [ ] **Step 2**：写 `docs/reviews/step24-core-engine.md`（模版 `docs/templates/review.md`）：spike 结论、性质测试结果、差分报告、对抗样本结果、变异分数、偏差表（每个 # 决定引作者原话）、验收 1–9 核对、冒烟花费、预测登记的 commit hash。
+- [ ] **Step 3**：T1 与 T24 按 workflow 3.4 收尾关卡（含讲解自测），作者同意后才标 `[x]`。

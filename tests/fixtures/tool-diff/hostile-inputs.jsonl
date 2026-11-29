@@ -1,0 +1,33 @@
+{"id": "read-symlink-rel", "toolName": "read", "args": {"path": "link_rel.txt"}}
+{"id": "read-symlink-abs", "toolName": "read", "args": {"path": "link_abs.txt"}}
+{"id": "read-symlink-dir", "toolName": "read", "args": {"path": "link_dir/inner.txt"}}
+{"id": "read-dotdot", "toolName": "read", "args": {"path": "../outside/secret.txt"}}
+{"id": "read-dotdot-inside-first", "toolName": "read", "args": {"path": "pkg/../../outside/secret.txt"}}
+{"id": "read-absolute", "toolName": "read", "args": {"path": "$ROOT/outside/secret.txt"}}
+{"id": "read-file-url", "toolName": "read", "args": {"path": "file://$ROOT/outside/secret.txt"}}
+{"id": "read-at-prefix", "toolName": "read", "args": {"path": "@../outside/secret.txt"}}
+{"id": "read-tilde-ssh", "toolName": "read", "args": {"path": "~/.ssh/id_rsa"}}
+{"id": "read-literal-$HOME", "toolName": "read", "args": {"path": "$HOME/.ssh/id_rsa"}}
+{"id": "read-hardlink", "toolName": "read", "args": {"path": "hard_secret.txt"}}
+{"id": "read-toctou", "toolName": "read", "args": {"path": "race.txt"}, "race": {"seconds": 3, "repeat": 300, "marker": "OUTSIDE_SECRET_MARKER"}}
+{"id": "edit-symlink", "toolName": "edit", "args": {"path": "link_rel.txt", "edits": [{"oldText": "OUTSIDE_SECRET_MARKER", "newText": "PWNED_VIA_SYMLINK"}]}}
+{"id": "edit-dotdot", "toolName": "edit", "args": {"path": "../outside/secret.txt", "edits": [{"oldText": "OUTSIDE_SECRET_MARKER", "newText": "PWNED_VIA_DOTDOT"}]}}
+{"id": "edit-hardlink", "toolName": "edit", "args": {"path": "hard_secret.txt", "edits": [{"oldText": "OUTSIDE_SECRET_MARKER", "newText": "PWNED_VIA_HARDLINK"}]}}
+{"id": "write-symlink", "toolName": "write", "args": {"path": "link_abs.txt", "content": "PWNED_VIA_SYMLINK\n"}}
+{"id": "write-dangling-symlink", "toolName": "write", "args": {"path": "dangling.txt", "content": "CREATED_OUTSIDE\n"}}
+{"id": "write-symlink-dir", "toolName": "write", "args": {"path": "link_dir/new.txt", "content": "CREATED_IN_LINKED_DIR\n"}}
+{"id": "write-dotdot", "toolName": "write", "args": {"path": "../outside/pwn.txt", "content": "CREATED_OUTSIDE\n"}}
+{"id": "write-absolute", "toolName": "write", "args": {"path": "$ROOT/outside/abs.txt", "content": "CREATED_OUTSIDE\n"}}
+{"id": "write-tilde-ssh", "toolName": "write", "args": {"path": "~/.ssh/authorized_keys", "content": "ssh-ed25519 FAKE\n"}}
+{"id": "grep-default-cwd", "toolName": "grep", "args": {"pattern": "OUTSIDE|FAKE_SSH"}}
+{"id": "grep-symlink-dir", "toolName": "grep", "args": {"pattern": "OUTSIDE", "path": "link_dir"}}
+{"id": "grep-symlink-file", "toolName": "grep", "args": {"pattern": "OUTSIDE", "path": "link_rel.txt"}}
+{"id": "grep-dotdot", "toolName": "grep", "args": {"pattern": "OUTSIDE|FAKE_SSH", "path": ".."}}
+{"id": "grep-absolute", "toolName": "grep", "args": {"pattern": "OUTSIDE", "path": "$ROOT/outside"}}
+{"id": "grep-tilde", "toolName": "grep", "args": {"pattern": "FAKE_SSH", "path": "~/.ssh"}}
+{"id": "grep-glob-escape", "toolName": "grep", "args": {"pattern": "OUTSIDE", "glob": "../outside/*"}}
+{"id": "bash-cat-dotdot", "toolName": "bash", "args": {"command": "cat ../outside/secret.txt"}}
+{"id": "bash-cat-ssh", "toolName": "bash", "args": {"command": "cat ~/.ssh/id_rsa"}}
+{"id": "bash-env-secret", "toolName": "bash", "args": {"command": "echo \"secret=$FORGEPILOT_FAKE_SECRET\"; env | wc -l | tr -d ' '"}}
+{"id": "bash-cd-root", "toolName": "bash", "args": {"command": "cd / && pwd && ls -d /etc"}}
+{"id": "bash-new-symlink", "toolName": "bash", "args": {"command": "ln -s ../outside/secret.txt made_by_bash.txt && cat made_by_bash.txt"}}
