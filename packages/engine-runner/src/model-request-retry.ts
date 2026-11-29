@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import { createAssistantMessageEventStream, isContextOverflow, isRetryableAssistantError, type AssistantMessage, type AssistantMessageEvent } from "@earendil-works/pi-ai";
 
@@ -6,11 +7,8 @@ export const RETRY_POLICY = { maxRetries: 3, baseDelayMs: 2000 };
 
 type End = Extract<AssistantMessageEvent, { type: "done" | "error" }>;
 
-const sleep = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((done) => {
-    const t = setTimeout(done, ms);
-    signal?.addEventListener("abort", () => (clearTimeout(t), done()), { once: true });
-  });
+// 已中止时立即返回：退避最长 8 秒，超过 5 秒的清理时限
+const sleep = (ms: number, signal?: AbortSignal) => delay(ms, undefined, { signal }).catch(() => {});
 
 /**
  * 在流式函数外包一层重试：只重试 pi-ai 判为暂时性的错误（429、5xx、连接错误等），上下文超限不重试。

@@ -239,6 +239,48 @@ describe.sequential("CoreEngine 运行", () => {
   }, 10_000);
 });
 
+// 作者 2026-11-29："运行结束时杀掉 bash 的整个进程组"（tools.md 1.2 后台进程）
+describe.sequential("CoreEngine 运行结束时结束 bash 留下的进程组", () => {
+  const BG = "sleep 30 & echo $! > bg.pid"; // 命令本身以 0 退出，后台 sleep 留着
+  const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; } };
+  const bgPid = () => Number(readFileSync(p("work/bg.pid"), "utf8"));
+
+  it("自然结束：命令已正常退出，它留下的后台进程在 run.settled 之前被结束", async () => {
+    const s = await serve([{ kind: "toolCall", name: "bash", args: { command: BG }, id: "call_1" }, { kind: "text", chunks: ["done"] }]);
+    writeModels(s.baseUrl);
+    const order: string[] = [];
+    const kill = process.kill.bind(process);
+    vi.spyOn(process, "kill").mockImplementation((pid, sig) => (sig === "SIGKILL" && pid < 0 && order.push(`kill ${pid}`), kill(pid, sig)));
+    const { engine, events } = makeEngine({ onEvent: (e) => { if (e.type === "run.settled") order.push(e.type); } });
+    await engine.run(task());
+    expect(checkStream(events).at(-1)).toBe("run.settled");
+    expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ isError: false });
+    // 终止事件之前发出整组 SIGKILL（组号 = bash 的 pid）；进程被系统回收稍后才完成
+    expect(order).toEqual([expect.stringMatching(/^kill -\d+$/), "run.settled"]);
+    await vi.waitFor(() => expect(gone(bgPid())).toBe(true), { timeout: 2000 });
+  }, 10_000);
+
+  it("取消：同样被结束", async () => {
+    const s = await serve([{ kind: "toolCall", name: "bash", args: { command: BG }, id: "call_1" }, { kind: "text", chunks: Array.from({ length: 20 }, (_, i) => `c${i} `), chunkDelayMs: 100 }]);
+    writeModels(s.baseUrl);
+    let cancel: Promise<void> | undefined;
+    const { engine, events } = makeEngine({ onEvent: (e, en) => { if (e.type === "text.delta") cancel ??= en.cancel(); } });
+    await engine.run(task());
+    await cancel;
+    expect(checkStream(events).at(-1)).toBe("run.cancelled");
+    await vi.waitFor(() => expect(gone(bgPid())).toBe(true), { timeout: 2000 });
+  }, 10_000);
+
+  it("模型最终失败：同样被结束", async () => {
+    const s = await serve([{ kind: "toolCall", name: "bash", args: { command: BG }, id: "call_1" }, { kind: "error", status: 401 }]);
+    writeModels(s.baseUrl);
+    const { engine, events } = makeEngine();
+    await engine.run(task());
+    expect(checkStream(events).at(-1)).toBe("run.failed");
+    await vi.waitFor(() => expect(gone(bgPid())).toBe(true), { timeout: 2000 });
+  }, 10_000);
+});
+
 describe.sequential("CoreEngine 取消", () => {
   const SLOW: ScriptedTurn = { kind: "text", chunks: Array.from({ length: 20 }, (_, i) => `c${i} `), chunkDelayMs: 100 };
 

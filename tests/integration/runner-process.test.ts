@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -25,7 +25,7 @@ const T_FIFO = 90_000;
 function setup() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "fp-rp-")));
   const p = (...s: string[]) => join(root, ...s);
-  for (const d of ["model", "work", "sessions", "tmp"]) mkdirSync(p(d));
+  for (const d of ["model", "work", "sessions"]) mkdirSync(p(d));
   const servers: FakeOpenAIServer[] = [];
   const clients: EngineClient[] = [];
   // 结束时强杀的进程组：runner 组（启动者职责）；工具组是测试独有的兜底（经 tool.pid 得知），真实启动者拿不到（engine.md 工具进程）
@@ -58,8 +58,7 @@ function setup() {
     writeFileSync(p("model/models.json"), JSON.stringify(fakeModelsJson(s.baseUrl)));
     const runner = spawnRunner({
       args: ["--import", "tsx", MAIN, "--port", "0", "--models", p("model/models.json"), "--workdir", p("work"), "--sessions-root", p("sessions"), "--idle-timeout-ms", "10000", ...args],
-      // TMPDIR 指向测试根目录：引擎 scratchDir 建在 os.tmpdir() 下，便于断言跨进程清理
-      env: { ...process.env, TMPDIR: p("tmp"), ...env },
+      env: { ...process.env, ...env },
       stopTimeoutMs,
     });
     if (runner.pid !== undefined) groups.push(runner.pid);
@@ -78,7 +77,6 @@ function setup() {
     return { client, events, errors };
   }
 
-  const scratchLeft = () => readdirSync(p("tmp")).filter((n) => n.startsWith("fp-run-"));
 
   /** 工具不曾执行：runner 已退出，若退出前已派生了 detached 的 bash，touch 也会在毫秒级完成；等 500 ms 再看，避免它在断言之后才出现 */
   async function neverRan(marker: string) {
@@ -110,7 +108,7 @@ function setup() {
     expect(existsSync(p("work/late.marker"))).toBe(false);
   }
 
-  return { root, p, groups, exits, launch, connect, scratchLeft, neverRan, toolRunning, toolGone };
+  return { root, p, groups, exits, launch, connect, neverRan, toolRunning, toolGone };
 }
 
 const task = (o: Partial<StartTask> = {}): Omit<StartTask, "type" | "requestId"> => ({
@@ -133,8 +131,8 @@ function checkFlow(events: SequencedEvent[]) {
 }
 
 describe.sequential("runner 进程：正常结束与空闲退出", () => {
-  it("正常结束：唯一 run.settled 在最后，此后无事件，进程 5 秒内以 0 退出，scratchDir 已清理", async () => {
-    const { launch, connect, scratchLeft } = setup();
+  it("正常结束：唯一 run.settled 在最后，此后无事件，进程 5 秒内以 0 退出", async () => {
+    const { launch, connect } = setup();
     const r = await launch([{ kind: "text", chunks: ["Hel", "lo"] }]);
     const { client, events, errors } = await connect(r);
     await client.start(task());
@@ -145,7 +143,6 @@ describe.sequential("runner 进程：正常结束与空闲退出", () => {
     expect(exit.at - endAt).toBeLessThan(5000);
     expect(checkFlow(events)).toEqual(["run.started", "text.delta", "text.delta", "model.request.finished", "message.completed", "run.settled"]);
     expect(errors).toEqual([]);
-    expect(scratchLeft()).toEqual([]);
   }, T);
 
   it("无客户端：空闲超时后以 0 退出", async () => {
@@ -172,7 +169,7 @@ describe.sequential("runner 进程：正常结束与空闲退出", () => {
 
 describe.sequential("runner 进程：取消与断线", () => {
   it("慢流时取消：run.cancelled，模型流未读完，以 0 退出", async () => {
-    const { launch, connect, scratchLeft } = setup();
+    const { launch, connect } = setup();
     const r = await launch(SLOW_TEXT);
     const { client, events } = await connect(r);
     client.onEvent((e) => {
@@ -184,11 +181,10 @@ describe.sequential("runner 进程：取消与断线", () => {
     expect(checkFlow(events).at(-1)).toBe("run.cancelled");
     expect(events.filter((e) => e.type === "text.delta").length).toBeLessThan(20);
     expect((await r.exit).code).toBe(0);
-    expect(scratchLeft()).toEqual([]);
   }, T);
 
   it("慢流时断线：客户端等待 reject（不伪造 run.cancelled），runner 取消并以 0 退出", async () => {
-    const { launch, connect, scratchLeft } = setup();
+    const { launch, connect } = setup();
     const r = await launch(SLOW_TEXT);
     const { client, events } = await connect(r);
     let closedAt = 0;
@@ -203,11 +199,10 @@ describe.sequential("runner 进程：取消与断线", () => {
     expect(exit.code).toBe(0);
     expect(exit.at - closedAt).toBeLessThan(DISCONNECT_EXIT_MS);
     expect(r.s.stats.writes).toBeLessThan(20); // 20 个文本块全部写完至少 22 次写入
-    expect(scratchLeft()).toEqual([]);
   }, T);
 
   it("工具运行时取消：run.cancelled，工具进程组被终止、延迟 marker 不出现，以 0 退出", async () => {
-    const { launch, connect, scratchLeft, toolRunning, toolGone } = setup();
+    const { launch, connect, toolRunning, toolGone } = setup();
     const r = await launch(SLOW_TOOL);
     const { client, events } = await connect(r);
     client.onIntercept(allow);
@@ -218,11 +213,10 @@ describe.sequential("runner 进程：取消与断线", () => {
     expect(checkFlow(events).at(-1)).toBe("run.cancelled");
     expect((await r.exit).code).toBe(0);
     await toolGone(tool);
-    expect(scratchLeft()).toEqual([]);
   }, T);
 
   it("工具运行时断线：runner 取消并以 0 退出，工具进程组被终止、延迟 marker 不出现", async () => {
-    const { launch, connect, scratchLeft, toolRunning, toolGone } = setup();
+    const { launch, connect, toolRunning, toolGone } = setup();
     const r = await launch(SLOW_TOOL);
     const { client } = await connect(r);
     client.onIntercept(allow);
@@ -236,11 +230,10 @@ describe.sequential("runner 进程：取消与断线", () => {
     expect(exit.at - closedAt).toBeLessThan(DISCONNECT_EXIT_MS);
     expect(exit.at).toBeLessThan(tool.at + TOOL_SLEEP_S * 1000); // 没有等工具自然结束
     await toolGone(tool);
-    expect(scratchLeft()).toEqual([]);
   }, T);
 
   it("等待决定时重复取消：只有一个 run.cancelled、无协议错误，工具不执行，以 0 退出", async () => {
-    const { launch, connect, scratchLeft, neverRan } = setup();
+    const { launch, connect, neverRan } = setup();
     const r = await launch(TOOL("touch never.marker"));
     const { client, events, errors } = await connect(r);
     client.onIntercept(() => {
@@ -255,11 +248,10 @@ describe.sequential("runner 进程：取消与断线", () => {
     expect(errors).toEqual([]);
     await neverRan("never.marker");
     expect(r.s.requests.length).toBe(1);
-    expect(scratchLeft()).toEqual([]);
   }, T);
 
   it("等待决定时断线：以 0 退出，工具不执行", async () => {
-    const { launch, connect, scratchLeft, neverRan } = setup();
+    const { launch, connect, neverRan } = setup();
     const r = await launch(TOOL("touch never.marker"));
     const { client } = await connect(r);
     let closedAt = 0;
@@ -271,11 +263,10 @@ describe.sequential("runner 进程：取消与断线", () => {
     expect(exit.at - closedAt).toBeLessThan(DISCONNECT_EXIT_MS);
     await neverRan("never.marker");
     expect(r.s.requests.length).toBe(1);
-    expect(scratchLeft()).toEqual([]);
   }, T);
 
   it("等待确认时取消：run.cancelled，工具不执行，以 0 退出", async () => {
-    const { launch, connect, scratchLeft, neverRan } = setup();
+    const { launch, connect, neverRan } = setup();
     const r = await launch(TOOL("touch never.marker"));
     const { client, events } = await connect(r);
     client.onIntercept(confirm);
@@ -285,11 +276,10 @@ describe.sequential("runner 进程：取消与断线", () => {
     expect(checkFlow(events).at(-1)).toBe("run.cancelled");
     expect((await r.exit).code).toBe(0);
     await neverRan("never.marker");
-    expect(scratchLeft()).toEqual([]);
   }, T);
 
   it("等待确认时断线：以 0 退出，工具不执行", async () => {
-    const { launch, connect, scratchLeft, neverRan } = setup();
+    const { launch, connect, neverRan } = setup();
     const r = await launch(TOOL("touch never.marker"));
     const { client } = await connect(r);
     client.onIntercept(confirm);
@@ -301,7 +291,6 @@ describe.sequential("runner 进程：取消与断线", () => {
     expect(exit.code).toBe(0);
     expect(exit.at - closedAt).toBeLessThan(DISCONNECT_EXIT_MS);
     await neverRan("never.marker");
-    expect(scratchLeft()).toEqual([]);
   }, T);
 });
 
@@ -518,7 +507,7 @@ describe.sequential("runner 进程：激活工具 --tools 与思考级别（engi
     const { p, groups, exits } = setup();
     const runner = spawnRunner({
       args: ["--import", "tsx", MAIN, "--port", "0", "--models", p("model/models.json"), "--workdir", p("work"), "--sessions-root", p("sessions"), `--tools=${tools}`], // = 形式：parseArgs 不会把 -bash 当成选项
-      env: { ...process.env, TMPDIR: p("tmp") },
+      env: process.env,
     });
     if (runner.pid !== undefined) groups.push(runner.pid);
     exits.push(runner.exit);
@@ -548,7 +537,7 @@ describe.sequential("runner 进程：激活工具 --tools 与思考级别（engi
     const { p, groups, exits } = setup();
     const runner = spawnRunner({
       args: ["--import", "tsx", MAIN, "--port", "0", "--models", p("model/models.json"), "--workdir", p("work"), "--sessions-root", p("sessions"), `--thinking=${level}`],
-      env: { ...process.env, TMPDIR: p("tmp") },
+      env: process.env,
     });
     if (runner.pid !== undefined) groups.push(runner.pid);
     exits.push(runner.exit);

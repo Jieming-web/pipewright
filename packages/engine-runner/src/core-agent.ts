@@ -14,7 +14,7 @@ import type { ToolRoots } from "./tools/roots.js";
 export type { ThinkingLevel };
 const CORE_VERSION: string = createRequire(import.meta.url)("@earendil-works/pi-agent-core/package.json").version;
 
-const TOOLS = { bash: createBashTool } satisfies Record<string, (roots: ToolRoots) => AgentTool<any>>;
+const TOOLS = { bash: createBashTool } satisfies Record<string, (roots: ToolRoots, processGroups: Set<number>) => AgentTool<any>>;
 /** tools.md 的工具清单；runner --tools 只接受这些名字。T24-4/5 追加 */
 export const TOOL_NAMES = Object.keys(TOOLS) as (keyof typeof TOOLS)[];
 
@@ -36,12 +36,13 @@ export async function createCoreAgent(opts: {
   extraTools?: AgentTool<any>[];
   /** 被重试的失败尝试（core 不为它发 message_end）；见 model-request-retry.ts */
   onModelRetry: (failed: AssistantMessage, attempt: number) => void;
-}): Promise<{ agent: Agent; snapshot: RunSnapshot }> {
+}): Promise<{ agent: Agent; snapshot: RunSnapshot; killProcessGroups(): void }> {
   const { task, roots } = opts;
   if (task.sessionDir !== undefined) throw new Error("sessionDir is not_implemented: session storage arrives in T25"); // runner 已先回 not_implemented，这里兜底
   const { model, apiKey } = loadModel(opts.modelsPath, task.model.provider, task.model.id);
   const names = opts.tools ?? TOOL_NAMES;
-  const tools = [...TOOL_NAMES.filter((n) => names.includes(n)).map((n) => TOOLS[n](roots)), ...(opts.extraTools ?? [])];
+  const processGroups = new Set<number>(); // 本次运行中工具启动过的进程组
+  const tools = [...TOOL_NAMES.filter((n) => names.includes(n)).map((n) => TOOLS[n](roots, processGroups)), ...(opts.extraTools ?? [])];
   const agent = new Agent({
     streamFn: withRetry(streamSimple, opts.onModelRetry),
     getApiKey: () => apiKey,
@@ -60,6 +61,16 @@ export async function createCoreAgent(opts: {
   const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
   return {
     agent,
+    // 作者 2026-11-29："运行结束时杀掉 bash 的整个进程组"。已不存在的组（ESRCH）跳过，其他错误抛出
+    // shortcut: 不跟踪组何时全部退出，pgid 在运行期间被系统复用时会误杀；运行时长内复用概率极低，出问题再按组存活检查
+    killProcessGroups: () => {
+      for (const g of processGroups)
+        try {
+          process.kill(-g, "SIGKILL");
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
+        }
+    },
     snapshot: {
       engine: { name: "pi-agent-core", version: CORE_VERSION },
       model: { provider: model.provider, id: model.id },

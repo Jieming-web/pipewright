@@ -1,4 +1,4 @@
-import { normalizeContext, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, normalizeContext, type AssistantMessage } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import { afterEach, expect, it } from "vitest";
 import { withRetry } from "../../packages/engine-runner/src/model-request-retry.js";
@@ -65,3 +65,20 @@ it("abort during backoff stops retrying and reports that failure once, as the fi
   expect(retried).toEqual([]);
   expect(server.requests).toHaveLength(1);
 });
+
+it("signal already aborted when a retryable error arrives: no backoff wait, the failure is the result", async () => {
+  const ac = new AbortController();
+  const failed = { role: "assistant", content: [], api: "openai-completions", provider: "fake", model: "fake-model", stopReason: "error", errorMessage: "503 service unavailable", timestamp: 0,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } as AssistantMessage;
+  let calls = 0;
+  // 中止发生在错误到达之前、退避开始之前（真实请求里这个窗口很窄，用手写流函数确定地造出来）
+  const fake = () => { calls++; const s = createAssistantMessageEventStream(); queueMicrotask(() => { ac.abort(); s.push({ type: "error", reason: "error", error: failed }); }); return s; };
+  const retried: number[] = [];
+  const fn = withRetry(fake, (_m, a) => retried.push(a), { maxRetries: 3, baseDelayMs: 10_000 });
+  const t0 = Date.now();
+  const stream = await fn(fakeModel("http://127.0.0.1:1/v1"), normalizeContext({ messages: [] }), { signal: ac.signal });
+  const result = await stream.result();
+  expect(Date.now() - t0).toBeLessThan(500);
+  expect(result.errorMessage).toMatch(/503/);
+  expect({ calls, retried }).toEqual({ calls: 1, retried: [] });
+}, 15_000);

@@ -17,12 +17,10 @@ let root: string;
 let servers: FakeOpenAIServer[];
 let runners: Runner[];
 const p = (...s: string[]) => join(root, ...s);
-const savedTmp = process.env.TMPDIR;
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "fp-rs-")));
-  for (const d of ["model", "work", "sessions", "tmp"]) mkdirSync(p(d));
-  process.env.TMPDIR = p("tmp"); // 引擎 scratchDir 建在 os.tmpdir() 下：放进本测试根目录以便断言清理
+  for (const d of ["model", "work", "sessions"]) mkdirSync(p(d));
   servers = [];
   runners = [];
 });
@@ -31,7 +29,6 @@ afterEach(async () => {
   try {
     await Promise.all(runners.map((r) => r.close()));
     await Promise.all(servers.map((s) => s.close()));
-    if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -76,7 +73,6 @@ const allow = (m: RunnerMessage, send: (x: unknown) => void) => {
   if (m.type === "intercept_request") send({ type: "intercept_decision", requestId: `d-${m.callId}`, callId: m.callId, decision: "allow" });
 };
 const errors = (c: Client) => c.msgs.filter((m) => m.type === "error");
-const scratchLeft = () => readdirSync(p("tmp")).filter((n) => n.startsWith("fp-run-"));
 const portClosed = (port: number) =>
   new Promise<boolean>((ok) => { const ws = new WebSocket(`ws://127.0.0.1:${port}`); ws.addEventListener("open", () => { ws.close(); ok(false); }); ws.addEventListener("error", () => ok(true)); });
 
@@ -102,7 +98,6 @@ describe.sequential("runner 服务：正常流程", () => {
     expect(checkFlow(c)).toEqual(["run.started", "text.delta", "text.delta", "model.request.finished", "message.completed", "run.settled"]);
     expect(await runner.done).toEqual({ ok: true });
     expect(await portClosed(runner.port)).toBe(true);
-    expect(scratchLeft()).toEqual([]);
   }, 10_000);
 
   it("决定/确认往返：confirm → 批准后工具执行；重复的决定与确认得到 stale_response（带各自 requestId），已完成的决定不变", async () => {
@@ -155,7 +150,6 @@ describe.sequential("runner 服务：启动前拒绝与协议错误", () => {
     ]);
     expect(readdirSync(p("sessions"))).toEqual([]);
     expect(s.requests.length).toBe(0);
-    expect(scratchLeft()).toEqual([]);
     c.send(start());
     await c.closed;
     expect(checkFlow(c).at(-1)).toBe("run.settled");
@@ -249,7 +243,6 @@ describe.sequential("runner 服务：取消、断线与退出", () => {
     expect(await runner.done).toEqual({ ok: true });
     expect(existsSync(p("work/never.marker"))).toBe(false);
     expect(s.requests.length).toBe(1);
-    expect(scratchLeft()).toEqual([]);
   }, 10_000);
 
   it("运行中客户端断线：取消并退出，不等重连；工具不执行，done ok", async () => {
@@ -260,7 +253,6 @@ describe.sequential("runner 服务：取消、断线与退出", () => {
     expect(await portClosed(runner.port)).toBe(true);
     expect(existsSync(p("work/never.marker"))).toBe(false);
     expect(s.requests.length).toBe(1);
-    expect(scratchLeft()).toEqual([]);
   }, 10_000);
 
   it("idle 时客户端断线：直接退出，done ok", async () => {
@@ -289,10 +281,9 @@ describe.sequential("runner 服务：取消、断线与退出", () => {
     c.send(start());
     await closing;
     expect(await runner.done).toEqual({ ok: true });
-    await new Promise((r) => setTimeout(r, 500)); // 给可能被误启动的引擎留出建 scratchDir、请求模型的时间
+    await new Promise((r) => setTimeout(r, 500)); // 给可能被误启动的引擎留出请求模型的时间
     expect(c.msgs.filter((m) => m.type === "accepted")).toEqual([]);
     expect(s.requests.length).toBe(0);
-    expect(scratchLeft()).toEqual([]);
   }, 10_000);
 
   it("客户端不回 close 帧：done 仍在数秒内 resolve，不受 ws 30 秒握手超时拖延", async () => {

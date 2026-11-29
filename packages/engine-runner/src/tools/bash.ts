@@ -14,12 +14,15 @@ const EXIT_STDIO_GRACE_MS = 100;
 
 type Params = { command: string; timeoutSec?: number };
 
-/** tools.md 1.2。可见性只能靠容器：bash 能读写 ToolRoots 之外的任何路径 */
-export function createBashTool(roots: ToolRoots): AgentTool<object, Record<string, unknown>> {
+/**
+ * tools.md 1.2。可见性只能靠容器：bash 能读写 ToolRoots 之外的任何路径。
+ * processGroups 收集本工具启动过的进程组（pgid = bash 的 pid），运行结束时由引擎逐个 SIGKILL（含已退出命令留下的 & 子进程）。
+ */
+export function createBashTool(roots: ToolRoots, processGroups = new Set<number>()): AgentTool<object, Record<string, unknown>> {
   return {
     name: "bash",
     label: "bash",
-    description: `Run a command with bash -c in ${roots.write}. stdout and stderr are merged; output longer than ${MAX_CHARS} characters keeps only the tail. The last line is the exit code.`,
+    description: `Run a command with bash -c in ${roots.write}. stdout and stderr are merged; output longer than ${MAX_CHARS} characters keeps only the tail. The last line is the exit code, or why the command was stopped.`,
     parameters: {
       type: "object",
       properties: {
@@ -30,15 +33,16 @@ export function createBashTool(roots: ToolRoots): AgentTool<object, Record<strin
       additionalProperties: false,
     },
     replay: "never",
-    execute: (_id, params, signal) => run(roots.write, params as Params, signal), // core 已按 parameters 校验过
+    execute: (_id, params, signal) => run(roots.write, params as Params, processGroups, signal), // core 已按 parameters 校验过
   };
 }
 
-function run(cwd: string, { command, timeoutSec = BASH_DEFAULT_TIMEOUT_SEC }: Params, signal?: AbortSignal) {
+function run(cwd: string, { command, timeoutSec = BASH_DEFAULT_TIMEOUT_SEC }: Params, processGroups: Set<number>, signal?: AbortSignal) {
   return new Promise<ReturnType<typeof toolResult>>((resolve, reject) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_ENV.test(k)));
     // detached：子进程单独成进程组，超时或中止时整组 SIGKILL
     const child = spawn("bash", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    if (child.pid !== undefined) processGroups.add(child.pid);
     let out = "";
     let total = 0;
     let killed: string | undefined;

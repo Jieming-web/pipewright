@@ -57,6 +57,7 @@ export class CoreEngine {
     let recorder = this.opts.recordPiEventsPath ? createRawEventRecorder(this.opts.recordPiEventsPath) : undefined;
     const abort = new AbortController(); // 拦截钩子的信号：中止后新的 decide 立即按 block 返回，不会挂起
     let agent: Agent | undefined;
+    let killProcessGroups: (() => void) | undefined;
     let stopBegun!: () => void;
     const stopping = new Promise<void>((r) => (stopBegun = r)); // prompt 可能永不返回：一旦开始清理，run 就跟随清理结果
 
@@ -72,7 +73,8 @@ export class CoreEngine {
                 () => coordinator.cancelAll("cancelled"),
                 () => abort.abort(),
                 () => agent?.abort(), // 中止模型请求与工具（bash 整组 SIGKILL）
-                () => agent?.waitForIdle(), // 等 agent_end 的监听器跑完，之后不会再有事件
+                () => agent?.waitForIdle(), // 等 agent_end 的监听器跑完，之后不会再有事件，也不会再启动工具
+                () => killProcessGroups?.(), // 工具留下的后台进程（tools.md 1.2 后台进程）
                 () => recorder?.close(),
               ])
                 try {
@@ -130,6 +132,7 @@ export class CoreEngine {
         onModelRetry: (failed, attempt) => onCoreEvent({ type: "model_request_retry", attempt, message: failed }),
       });
       agent = created.agent;
+      killProcessGroups = created.killProcessGroups;
       agent.subscribe(onCoreEvent);
       events.publish({ type: "run.started", snapshot: created.snapshot });
     } catch (e) {

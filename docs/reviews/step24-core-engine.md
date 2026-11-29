@@ -141,6 +141,10 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 | 11. 重试判定用 pi-ai 的 `isRetryableAssistantError`（比"429/5xx/连接错误"宽：含 overloaded、timeout、stream 中断等），并排除上下文超限 | 与 pi-coding-agent 1.5.1 的判定逐字相同（`agent-session.js` `_isRetryableError`），参照组与此前行为一致 | 提议人：T24-2 实现子 agent；确认人：待作者确认 | 无 |
 | 12. `check-pi-pinned.mjs` 原来就检查所有 `@earendil-works/pi-*`；本次只把四个包的 `packages/<名>` 加入 vendored 路径清单，测试补四个包的版本用例 | "四个包同为 1.5.1"已被通用规则满足 | 提议人：T24-2 实现子 agent（写法细节） | 无 |
 | 13. `build-eval-bundle.sh` 版本取自 pi-agent-core，但 VERSION 文件标签仍写 `pi@` | `eval/tests/test_bundle.py` 按 `pi@1.5.1` 核对；改标签要同时改 Python（本任务不跑 Python） | 提议人：T24-2 实现子 agent（写法细节） | 无 |
+| 14.（返修 1，对应第 2 行）删除 `runner-server`、`runner-process` 测试里恒为空的 `scratchLeft` 辅助函数、断言、`tmp` 目录与 TMPDIR 设置及过时注释 | 第 2 行之后这些断言不再检验任何东西 | 提议人：T24-2 实现子 agent；确认人：作者（2026-11-29："删除恒为空的 scratchLeft 断言"）。第 2 行（不建 scratchDir）随之按此执行 | 无 |
+| 15.（返修 1，对应第 3 行）`extraTools?` 保留不动 | — | 确认人：作者（2026-11-29："extraTools 保留，#19 决定后再处理"） | 无 |
+| 16.（返修 1，新）bash 启动过的进程组在运行结束时全部 `SIGKILL`：bash 工具把每个子进程的 pgid 记进本次运行的集合，`CoreEngine` 清理在 `waitForIdle` 之后、关闭录制之前逐个 `process.kill(-pgid, "SIGKILL")`（ESRCH 跳过），在终止事件之前、清理时限之内；契约 tools.md 1.2、engine.md「工具进程」已先改。原 T24-2 行为（与 pi 一致：正常结束的命令留下的 `&` 子进程不结束）作废 | 背景进程会在运行结束后继续占用资源、改动工作区 | 确认人：作者（2026-11-29："运行结束时杀掉 bash 的整个进程组"） | `createBashTool(roots, processGroups?)` 多一个可选参数；`createCoreAgent` 多返回 `killProcessGroups()` |
+| 17.（返修 1，对应第 4 行）t1-real-run：作者选 B（"按你的建议选 B"：脚本以 `--tools bash` 启动 runner、取消跳过，完整工具集在 T24-10 恢复）。**未执行，停下来问作者**：只改启动参数后 13 个用例中 6 个失败，原因不是工具名而是这套只读验收依赖 read/grep 真正执行（如 `expected 'Tool grep not found' to match /^\w+\.py:\d+: def /m`、`expected [] to deeply equal [ { toolName: 'read', … } ]`、`expected [ { toolName: 'bash', … } ] to deeply equal []`）；若把脚本的 `TOOLS` 也改成 bash，还有 28 个单元用例（`tests/unit/t1-real-run.test.ts` 的 `toolDecision` 路径拦截与工具清单）失败，需要重新规定"只读"在只有 bash 时怎么保证 | 见左 | 提议人：T24-2 实现子 agent；确认人：待作者确认（选项见 task-2-report 返修 1） | 跳过仍在，代码未改 |
 
 ## T24-2.4 偏离 pi 默认行为的工具设计（关卡 G 预测登记文件尚未建立，一律标"未验证"）
 
@@ -163,6 +167,8 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 ## T24-2.6 已知限制
 
 - T1 第 7、8 条（受限加载器、请求捕获）的测试随 pi 会话删除，T24-3 在 core 上重写之前暂无覆盖；T1 第 3、4 条的假模型回归（t1-real-run）在 read、grep 接入前跳过（偏差 4）。
-- bash 正常结束后留在后台的子进程不被结束（与 pi 一致），runner 被强杀时运行中的工具可能残留，靠容器回收。
+- bash 正常结束后留在后台的子进程不被结束（与 pi 一致），runner 被强杀时运行中的工具可能残留，靠容器回收。（返修 1 更正：前半句作废，见第 16 行；runner 被强杀时的残留仍在。）
 - `resolveInRoots` 只做字面检查（代码里有 `shortcut:` 注释），T24-4 文件工具接入前补符号链接与硬链接。
 - `loadModel` 不读 `!command` 密钥、headers、thinkingLevelMap、inputLimits、promptCache（`shortcut:` 注释），现有配置都没用到。
+- `scripts/t1-usage.ts` 按助手 `message_end` 数模型请求，T24-2 起被重试的失败尝试只有 `model_request_retry`、没有 `message_end`，所以它会少数这些尝试；用它统计 T24-S 的数据前要补上。
+- （返修 1）进程组集合不跟踪组何时全部退出：运行期间 pgid 被系统复用时，清理可能误杀无关进程组（`shortcut:` 注释）；在运行时长内概率极低。
