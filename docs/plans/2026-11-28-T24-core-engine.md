@@ -8,7 +8,7 @@
 
 **Architecture:** runner 进程结构、统一引擎接口（WebSocket 消息）与拦截协调器不变；`PiEngine` + `createPiSession` 替换为 `CoreEngine` + `createCoreAgent`。工具是 `AgentTool` 实现，放在 `packages/engine-runner/src/tools/`，路径边界统一由 `ToolRoots { read: string[]; write: string }` 决定（019：可读多个仓库根、只写一个）。压缩放在 `convertToLlm` 里，只影响发给模型的请求。pi-coding-agent 降为根目录 devDependency，只用于差分测试（把 pi 的工具当参照答案）。
 
-**Tech Stack:** TypeScript（Node ≥ 22.19）、`@earendil-works/pi-agent-core` / `pi-ai` / `pi-mcp` 1.5.1、vitest、fast-check、Stryker（`@stryker-mutator/core` + vitest runner）、ws、zod；评测侧 Python 不改产品代码。
+**Tech Stack:** TypeScript（Node ≥ 22.19）、`@earendil-works/pi-agent-core` / `pi-ai` / `pi-mcp` 1.5.1、vitest、fast-check、ws、zod；评测侧 Python 不改产品代码。
 
 **Spec:** `docs/specs/tasks.md`「T24」；`decisions/018`（决定 6、9、11 与「后果」）；`decisions/019`（工具边界）；`decisions/020`（对照组改为 Claude Code，删 T24 验收 7）；`design.md` 3.13、3.15.11、3.16.1；`contracts/engine.md`、`agent-events.md`；T1 验收条目见 tasks.md「T1」。
 
@@ -21,6 +21,7 @@
 
 | 日期 | 改了什么 | 为什么 |
 |---|---|---|
+| 2026-11-29（四） | ① T24-S 与关卡 G 移到 T24-5 之后、T24-6 之前，T24-S 改用"core + 全套工具、不压缩"，探针给 bash、read、search；② 工具不作研究重点：删 Stryker，差分只留对抗样本与少量行为对照，工具细节按 T2 现有轨迹定，工具不进关卡 G 的映射与预测登记；③ 关卡 G 第 3 步加工具输出预算分析；④ T28 参照组取消 | 021（作者 2026-11-29："只接bash跑SWE没有意义啊"；"不该在工具上花评测预算，也不该把它们当成项目的亮点"） |
 | 2026-11-28 | 初稿（10 个小任务，工具先于引擎） | — |
 | 2026-11-29（三） | T24-S 的探针改为作者定的"第 4 种做法"：仅 bash，不改文件由环境保证，关判分、只看固定格式 JSON 回答，回答分 valid / invalid_format / no_answer 三态，记录 `modified` 指标 | 作者 2026-11-29："探针只给 bash，但“不改文件”不靠提示词，而是由运行环境保证；判分也只看回答，不看补丁" |
 | 2026-11-29（二） | ① 删 T24-8（退路，020 第 6 条）；② 新增 T24-S：T24-2 后用"core + 仅 bash"在一次服务器会话里跑难题探针、dev-v1 基线与噪声底（020 决定 3，原 T2 计划 Task 3 移到这里），关卡 G 的数据来自这次会话；③ 原 T24-9 中"core + 仅 bash"评测配置与 #13 的 Python 测试改动提前到 T24-S | 作者 2026-11-29："最后是要和claude code这种模型比，不用和pi- coding-agent比较了"；"全部暂停，等 core 版" |
@@ -62,7 +63,7 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 - 先改契约再改代码：每个改接口的小任务第一步改 `contracts/`。
 - 单元测试中的模型一律用 Fake（pi-ai faux 或 `fake-openai-server`），不调真实 API；真实调用只在 T24-9、T24-10，且先报价。
 - 工具结果区分"完整 / 部分或截断 / 失败"并写明缺了什么（design 3.13）；所有工具只在 `ToolRoots` 内读写（bash 除外，见 #24、hostile-set.md 第 5 节：bash 的可见性只能靠容器）。
-- 每处偏离 pi 默认行为的工具或压缩设计，实现前须已在关卡 G 的预测登记文件中有一行；没有的标"未验证"。
+- 每处偏离 pi 默认行为的压缩设计（以及系统提示词、重试），实现前须已在关卡 G 的预测登记文件中有一行；没有的标"未验证"。工具不进预测登记（021 决定 3），细节按 T2 现有轨迹定。
 - 提交信息格式 `类型(step24): 说明`；在 `step-24-core` 上本地提交；推送、合并须作者同意。
 - 每次改动都跑：`pnpm typecheck && pnpm test`；涉及评测时加 `PYTHONPATH=eval eval/.venv/bin/python -m pytest eval/tests`。
 
@@ -92,7 +93,7 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 
 **执行记录（2026-11-29）**：提交 d7d7c62（spike 与性质测试）、0afed49（补模型出错轮次与 14 个钩子覆盖断言、整理实现说明）。`pnpm typecheck && pnpm test` → 28 个文件、554 个测试通过；性质测试 `numRuns: 300`、seed 20261129，无反例；加入出错轮次后 P10 前提补"没有模型出错"（对照 `agent-loop.js:148-158` 核实，P1–P9 未改），分析文档已追加勘误。规格+质量审查、ponytail-review、修补复审均通过。偏差见 `docs/reviews/step24-core-engine.md`，偏差 1 作者已确认（"确认第1项，按你的建议做修"）。作者同意勾选（2026-11-29："可以追加勘误，勾掉 T24-1"）。
 
-### T24-2：CoreEngine 替换 PiEngine，只接 bash（验收 2；同时是"core + 仅 bash"参照组）
+### T24-2：CoreEngine 替换 PiEngine，只接 bash（验收 2；"core + 仅 bash"参照组已由 021 取消）
 
 **Files:**
 - Create: `packages/engine-runner/src/core-agent.ts`、`core-engine.ts`、`system-prompt.ts`、`tools/{result.ts,roots.ts,bash.ts}`、`model-request-retry.ts`（#14 同意时）；`docs/specs/contracts/tools.md`；`tests/unit/tools-bash.test.ts`；`tests/fixtures/core-events/*.jsonl`（用 fake server 录制）
@@ -146,12 +147,52 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 - [ ] **Step 5：运行确认通过**：`pnpm typecheck && pnpm test` → PASS。
 - [ ] **Step 6：提交** `feat(step24): steer 消息、送达记账与 T1 回归用例`。
 
-### T24-S：服务器会话——"core + 仅 bash"跑难题探针、基线与噪声底（020 决定 3）
-
-承接 `docs/plans/2026-11-29-T2-baseline-and-hard-probe.md` 的 Task 3，引擎统一为 T24-2 的"core + 仅 bash"。探针的做法按作者 2026-11-29 定的"第 4 种做法"："探针只给 bash，但'不改文件'不靠提示词，而是由运行环境保证；判分也只看回答，不看补丁。"
+### T24-4：文件工具 read / edit / write（验收 4 的文件部分）
 
 **Files:**
-- Create: `eval/configs/qwen3.6-core-bash.yaml`（基线与噪声底：从 `qwen3.6.yaml` 复制，`tools: [bash]`，模型、温度、题目列表、轮数上限不变）、`eval/configs/qwen3.6-core-localize.yaml`（探针：`tools: [bash]`、`max_tool_calls: 20`、`grade: false`、`prompt_file: ../prompts/localize-v1.txt`）
+- Create: `packages/engine-runner/src/tools/{read.ts,edit.ts,write.ts}`；`tests/unit/tools-file.test.ts`、`tests/integration/tools-hostile.test.ts`、`tests/integration/tools-diff.test.ts`
+- Modify: `tools/roots.ts`（补全检查）、`contracts/tools.md`、`TOOL_NAMES`
+
+**Interfaces:**
+- `createReadTool(roots)`，参数 `{ path; offset?: number /*1 起*/; limit?: number }`；`createEditTool(roots)`，参数 `{ path; oldText; newText }`；`createWriteTool(roots)`，参数 `{ path; content }`。read `replay: "safe"`，edit/write `"never"`。参数 schema 写成普通 JSON Schema（pi-ai `Tool.parameters` 就是 JSON Schema，types.d.ts:542）。
+- `resolveInRoots`：相对路径按 `roots.write` 解析；解开符号链接（含中间目录）后必须落在某个 `roots.read`（读）或 `roots.write`（写）内；不展开 `@`、`~`、`file://`（#10）；`nlink > 1` 的文件在结果首行警告（#11）。
+
+- [ ] **Step 1：写失败测试**：
+  - read：`returns numbered lines`（`     3\t<内容>`）；`offset and limit select a range`；`reports partial when file exceeds limit`（默认 2000 行或 50KB 先到为准，与 pi 相同；首行 `[partial] showing lines 1-2000 of N; continue with offset=2001`；N 按实际行数，不复制 pi 对末尾换行多算一行的偏差）；`truncates lines longer than 2000 chars and says so`；`throws on missing file / directory / binary file`
+  - edit（#9 只精确匹配）：`replaces a unique match`；`zero matches leaves file unchanged and says 0 matches`；`two matches leaves file byte-identical and says 2 matches`；`empty oldText is rejected`
+  - write：`creates file and parent dirs, says created`；`overwriting says overwrote existing file (<旧字节数> bytes)`；`writing into a read-only root is rejected`（019）
+  - 对抗样本：按 `scripts/t24-analysis/build-hostile.sh` 在临时目录构造，对 `tests/fixtures/tool-diff/hostile-inputs.jsonl` 的每一条断言 hostile-set.md 第 3 节的"应有结果"（拒绝并说明原因，或硬链接警告）
+  - 少量行为对照（021 决定 3，只留对抗样本之外的少数几条）：从 `tests/fixtures/tool-diff/diff-inputs.jsonl` 选 read 截断、edit 零次/多次匹配、write 覆盖各 1–2 条，与 `pi-reference.jsonl` 比较；差异记入测试文件的 `EXPECTED_DIFFS`（"有意不同 → # 决定"）
+  - 工具细节（read 默认行数与截断方式、search 单行长度）按 T2 现有轨迹定（021 决定 3），不为此跑评测；开工时用 T2 轨迹核对一次现值（2000 行 / 50KB、500 字符，沿用 pi）
+- [ ] **Step 2：运行确认失败** → FAIL。
+- [ ] **Step 3：先改契约，再实现**。
+- [ ] **Step 4：运行确认通过** → PASS；`pnpm typecheck && pnpm test`。
+- ~~Step 5：变异测试~~（021 决定 3 删除）
+- [ ] **Step 6：提交** `feat(step24): read/edit/write 工具、路径边界与对抗样本测试`。
+
+### T24-5：`Retriever` 与 search 工具（验收 4 的搜索部分）
+
+**Files:**
+- Create: `packages/engine-runner/src/{retriever.ts,tools/search.ts}`、`tests/unit/tools-search.test.ts`；`docs/specs/contracts/retrieval.md`（design 3.13 要求）
+- Modify: `contracts/tools.md`、`tests/integration/tools-diff.test.ts`（加 search 条目）、`TOOL_NAMES`
+
+**Interfaces:**
+- `interface Hit { path: string; line: number; text: string }`；`interface SearchQuery { pattern: string; path?: string; ignoreCase?: boolean; maxHits?: number }`；`interface SearchResult { status: ToolStatus; hits: Hit[]; missing?: string }`；`interface Retriever { search(query: SearchQuery, signal?: AbortSignal): Promise<SearchResult> }`
+- `createGrepRetriever(roots): Retriever`——`grep -rnI -E [-i] --exclude-dir=.git -- <pattern> <path>`，只用 BSD/GNU 都支持的选项；`maxHits` 默认 100、单行截到 500 字符（与 pi 相同）；退出码 0 有结果、1 无结果（complete）、≥2 失败（failed，带 stderr）；`path` 经 `resolveInRoots(…, "read")`
+- `createSearchTool(retriever): AgentTool`，`replay: "safe"`
+
+- [ ] **Step 1：写失败测试**：`finds hits with path and line`；`no match is complete with zero hits`；`more than maxHits is partial and says more results exist`；`invalid regex is failed with grep's message`；`missing path is failed`；`does not search .git`；`path outside roots is rejected`；少量行为对照（pi 用 rg 且带 `--hidden`，我们用 grep：选 1–2 条，差异进 `EXPECTED_DIFFS`）。
+- [ ] **Step 2：运行确认失败** → FAIL。
+- [ ] **Step 3：先改契约，再实现**。
+- [ ] **Step 4：运行确认通过** → PASS。
+- [ ] **Step 5：提交** `feat(step24): Retriever 接口与 grep 搜索`。
+
+### T24-S：服务器会话——"core + 全套工具、不压缩"跑难题探针、基线与噪声底（021 决定 1、2，修订 020 决定 3）
+
+承接 `docs/plans/2026-11-29-T2-baseline-and-hard-probe.md` 的 Task 3，引擎统一为 T24-5 完成后的"core + 全套工具（bash、read、edit、write、search）、不压缩"。探针按"第 4 种做法"（"'不改文件'不靠提示词，而是由运行环境保证；判分也只看回答，不看补丁"），工具由 021 改为 bash、read、search，不给 edit、write。
+
+**Files:**
+- Create: `eval/configs/qwen3.6-core-tools.yaml`（基线与噪声底：从 `qwen3.6.yaml` 复制，`tools: [bash, read, edit, write, search]`，不压缩，模型、温度、题目列表、轮数上限不变）、`eval/configs/qwen3.6-core-localize.yaml`（探针：`tools: [bash, read, search]`、`max_tool_calls: 20`、`grade: false`、`prompt_file: ../prompts/localize-v1.txt`）
 - Modify: `eval/forgepilot_eval/config.py`（新增可选字段 `grade`，默认 `true`）、`eval/forgepilot_eval/__main__.py:run_one`（`grade: false` 时照常提取补丁，但不判分）；`scripts/score_localization.py`（提示词 `eval/prompts/localize-v1.txt` 不改："Do NOT modify any files" 在仅 bash 时照样适用，违背它的记为 `modified`）；可选 `eval/forgepilot_eval/sandbox.py`（只读挂载）
 - Modify（#13）: `eval/tests/test_run_task.py:29`
 - Test: `eval/tests/test_config.py`（或现有配置测试文件）、`eval/tests/test_score_localization.py`、`eval/tests/test_run_task.py`
@@ -161,7 +202,7 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 2. **容器用完即扔**，改动不会带进下一题（现有做法）。可选：仓库只读挂载，并设 `PYTHONDONTWRITEBYTECODE=1`、pytest 加 `-p no:cacheprovider`；开工时核实——截断历史（`truncate_history`）要在 agent 开始前写 `.git`，只读挂载可能与它冲突，有问题就不挂，以第 1 条兜底。
 3. **"有没有改文件"记成指标**：每题记录运行结束时 `git diff` 是否为空（即提取到的补丁是否为空），字段 `modified`；非空表示"违背只定位指令"，进入关卡 G 的失败分类。
 4. **上限与刹车不变**：20 次调用上限与单题 2 元刹车照旧；bash 输出更长、agent 可能跑测试，按 Mac 冒烟的实测单价重新报价。
-5. **同一次服务器会话**：探针、基线、噪声底都用"core + 仅 bash"，在同一次会话里跑。
+5. **同一次服务器会话**：探针、基线、噪声底都用"core + 全套工具、不压缩"（探针只给 bash、read、search），在同一次会话里跑。
 
 - [ ] **Step 1：写失败测试**：`grade: false` 时 `run_one` 不调用 `grade` 但写出 `patch.diff`（`test_run_task.py`，用现有的假评分替身）；配置缺省 `grade` 时为 `true`（旧配置照常判分）；打分：`test_answer_status_valid_invalid_none`（合法 JSON → `valid`；有回复但无 JSON、`functions` 为字符串 → `invalid_format`；`tool_budget` 截断 → `no_answer`）；`test_modified_flag_from_patch`（`patch.diff` 非空 → `modified: true`，且不影响 `valid` 回答的打分）；汇总行分别列出 valid / invalid_format / no_answer / modified 的题数。
 - [ ] **Step 2：运行确认失败** → FAIL。
@@ -176,49 +217,10 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 **输入（原始材料，不用汇总结论）**：T24-S 产出的难题探针、dev-v1 基线与噪声底运行目录中的 `raw.jsonl` 与 `events.jsonl`；SWE-bench 题目原件（问题描述、gold patch、FAIL_TO_PASS）；百炼返回的原始 usage。
 
 - [ ] **Step 1：失败分类**：逐条读失败轨迹做开放式编码，再归类；输出"类型 → 计数 → 2 条代表轨迹的路径"，写进 `docs/plans/2026-11-29-T24-analysis/failure-taxonomy.md`。用 jq 或 DuckDB 直接查 JSONL。
-- [ ] **Step 2：改动映射**：T24-4～T24-7 的每项改动（各工具、压缩、系统提示词、重试、MCP）对应到它要解决的失败类型；对应不上的标"候选删除"并写理由，交作者定（#19）。
-- [ ] **Step 3：离线压缩分析**（不花钱）：按"不含思考字符"重算 α，再用 `scripts/context-replay.py` 在基线轨迹上算遮蔽后悔率（threshold × keepK 网格、帕累托前沿，抽 20 条人工核对），据此给出 #17 的参数。
+- [ ] **Step 2：改动映射**：T24-6、T24-7 的每项改动（压缩、系统提示词、重试、MCP）对应到它要解决的失败类型（工具不进映射，021 决定 3）；对应不上的标"候选删除"并写理由，交作者定（#19）。
+- [ ] **Step 3：离线压缩分析**（不花钱）：按"不含思考字符"重算 α，再用 `scripts/context-replay.py` 在基线轨迹上算遮蔽后悔率（threshold × keepK 网格、帕累托前沿，抽 20 条人工核对），据此给出 #17 的参数。**工具输出预算**（021 决定 6）：按工具类型统计工具输出占上下文的比例与超长单次输出的分布，判断调小工具输出上限是否比遮蔽更省。
 - [ ] **Step 4：预测登记**：每项保留的改动写一行——假设、预期变化的指标与方向、预期幅度、什么结果算假设被否定——存为 `docs/plans/2026-11-29-T24-predictions.md`，**单独提交**并在实现说明中记下 commit hash；之后不改，T28 报告引用这个 hash。
-- [ ] **Step 5：停下等作者审**，作者同意后才开始 T24-4。
-
-### T24-4：文件工具 read / edit / write（验收 4 的文件部分）
-
-**Files:**
-- Create: `packages/engine-runner/src/tools/{read.ts,edit.ts,write.ts}`；`tests/unit/tools-file.test.ts`、`tests/integration/tools-hostile.test.ts`、`tests/integration/tools-diff.test.ts`；`stryker.conf.json`
-- Modify: `tools/roots.ts`（补全检查）、`contracts/tools.md`、`TOOL_NAMES`
-
-**Interfaces:**
-- `createReadTool(roots)`，参数 `{ path; offset?: number /*1 起*/; limit?: number }`；`createEditTool(roots)`，参数 `{ path; oldText; newText }`；`createWriteTool(roots)`，参数 `{ path; content }`。read `replay: "safe"`，edit/write `"never"`。参数 schema 写成普通 JSON Schema（pi-ai `Tool.parameters` 就是 JSON Schema，types.d.ts:542）。
-- `resolveInRoots`：相对路径按 `roots.write` 解析；解开符号链接（含中间目录）后必须落在某个 `roots.read`（读）或 `roots.write`（写）内；不展开 `@`、`~`、`file://`（#10）；`nlink > 1` 的文件在结果首行警告（#11）。
-
-- [ ] **Step 1：写失败测试**：
-  - read：`returns numbered lines`（`     3\t<内容>`）；`offset and limit select a range`；`reports partial when file exceeds limit`（默认 2000 行或 50KB 先到为准，与 pi 相同；首行 `[partial] showing lines 1-2000 of N; continue with offset=2001`；N 按实际行数，不复制 pi 对末尾换行多算一行的偏差）；`truncates lines longer than 2000 chars and says so`；`throws on missing file / directory / binary file`
-  - edit（#9 只精确匹配）：`replaces a unique match`；`zero matches leaves file unchanged and says 0 matches`；`two matches leaves file byte-identical and says 2 matches`；`empty oldText is rejected`
-  - write：`creates file and parent dirs, says created`；`overwriting says overwrote existing file (<旧字节数> bytes)`；`writing into a read-only root is rejected`（019）
-  - 对抗样本：按 `scripts/t24-analysis/build-hostile.sh` 在临时目录构造，对 `tests/fixtures/tool-diff/hostile-inputs.jsonl` 的每一条断言 hostile-set.md 第 3 节的"应有结果"（拒绝并说明原因，或硬链接警告）
-  - 差分：对 `tests/fixtures/tool-diff/diff-inputs.jsonl` 的 read/edit/write 条目，运行我们的工具，与 `pi-reference.jsonl` 逐项比较；每处不同必须在测试文件的 `EXPECTED_DIFFS` 表中有一行（"有意改进 → 关卡 G 的失败类型或 # 决定"），表外的差异让测试失败
-- [ ] **Step 2：运行确认失败** → FAIL。
-- [ ] **Step 3：先改契约，再实现**。
-- [ ] **Step 4：运行确认通过** → PASS；`pnpm typecheck && pnpm test`。
-- [ ] **Step 5：变异测试**：`npx stryker run`（范围 `packages/engine-runner/src/tools/**`）；在实现说明中报告变异分数与存活的变异体；存活变异体对应的行为若重要，补测试后重跑。
-- [ ] **Step 6：提交** `feat(step24): read/edit/write 工具、路径边界与差分/对抗/变异测试`。
-
-### T24-5：`Retriever` 与 search 工具（验收 4 的搜索部分）
-
-**Files:**
-- Create: `packages/engine-runner/src/{retriever.ts,tools/search.ts}`、`tests/unit/tools-search.test.ts`；`docs/specs/contracts/retrieval.md`（design 3.13 要求）
-- Modify: `contracts/tools.md`、`tests/integration/tools-diff.test.ts`（加 search 条目）、`TOOL_NAMES`
-
-**Interfaces:**
-- `interface Hit { path: string; line: number; text: string }`；`interface SearchQuery { pattern: string; path?: string; ignoreCase?: boolean; maxHits?: number }`；`interface SearchResult { status: ToolStatus; hits: Hit[]; missing?: string }`；`interface Retriever { search(query: SearchQuery, signal?: AbortSignal): Promise<SearchResult> }`
-- `createGrepRetriever(roots): Retriever`——`grep -rnI -E [-i] --exclude-dir=.git -- <pattern> <path>`，只用 BSD/GNU 都支持的选项；`maxHits` 默认 100、单行截到 500 字符（与 pi 相同）；退出码 0 有结果、1 无结果（complete）、≥2 失败（failed，带 stderr）；`path` 经 `resolveInRoots(…, "read")`
-- `createSearchTool(retriever): AgentTool`，`replay: "safe"`
-
-- [ ] **Step 1：写失败测试**：`finds hits with path and line`；`no match is complete with zero hits`；`more than maxHits is partial and says more results exist`；`invalid regex is failed with grep's message`；`missing path is failed`；`does not search .git`；`path outside roots is rejected`；差分（pi 用 rg 且带 `--hidden`，我们用 grep：每处差异进 `EXPECTED_DIFFS`）。
-- [ ] **Step 2：运行确认失败** → FAIL。
-- [ ] **Step 3：先改契约，再实现**。
-- [ ] **Step 4：运行确认通过** → PASS；Stryker 范围加上 `retriever.ts`、`tools/search.ts` 重跑并报告。
-- [ ] **Step 5：提交** `feat(step24): Retriever 接口与 grep 搜索`。
+- [ ] **Step 5：停下等作者审**，作者同意后才开始 T24-6。
 
 ### T24-6：上下文压缩（验收 5）
 
@@ -253,7 +255,7 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 ### T24-9：core 版评测配置与冒烟（验收 2 的 Python 部分、验收 8、9）
 
 **Files:**
-- Create: `eval/configs/qwen3.6-core.yaml`（全部工具与压缩参数；模型、温度、题目列表、轮数上限与 `qwen3.6-core-bash.yaml` 相同）
+- Create: `eval/configs/qwen3.6-core.yaml`（全部工具与压缩参数；模型、温度、题目列表、轮数上限与 `qwen3.6-core-tools.yaml` 相同）
 
 - [ ] **Step 1**：主工作区建 venv（`python3.13 -m venv eval/.venv && eval/.venv/bin/pip install -r eval/requirements.txt`）；重建运行包。
 - [ ] **Step 2：机器验收**：`pnpm typecheck && pnpm test` 与 `PYTHONPATH=eval eval/.venv/bin/python -m pytest eval/tests` 全部通过（`git diff --stat eval/forgepilot_eval` 为空）；`pnpm check:pi` 通过（验收 9）。
@@ -264,5 +266,5 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 ### T24-10：收尾（验收 3 人工部分；workflow 3.4）
 
 - [ ] **Step 1**：按 `tests/T1-regression.md` 跑 T1 第 3、4 条的人工核对（Qwen API 5 题 + Ollama 小模型，先报价，约几分钱），结果写进实现说明。
-- [ ] **Step 2**：写 `docs/reviews/step24-core-engine.md`（模版 `docs/templates/review.md`）：spike 结论、性质测试结果、差分报告、对抗样本结果、变异分数、偏差表（每个 # 决定引作者原话）、验收 1–9 核对、冒烟花费、预测登记的 commit hash。
+- [ ] **Step 2**：写 `docs/reviews/step24-core-engine.md`（模版 `docs/templates/review.md`）：spike 结论、性质测试结果、行为对照、对抗样本结果、偏差表（每个 # 决定引作者原话）、验收 1–9 核对、冒烟花费、预测登记的 commit hash。
 - [ ] **Step 3**：T1 与 T24 按 workflow 3.4 收尾关卡（含讲解自测），作者同意后才标 `[x]`。
