@@ -1,0 +1,9 @@
+You are investigating a bug report for the repository in the current working directory.
+Do NOT modify any files. You have at most 20 tool calls.
+
+<issue>
+{problem_statement}
+</issue>
+
+Find where the bug should be fixed. When you are done, reply with ONLY a JSON object on the last line:
+{"files": ["path/relative/to/repo.py"], "functions": ["function_or_Class.method"], "confidence": "high|medium|low"}

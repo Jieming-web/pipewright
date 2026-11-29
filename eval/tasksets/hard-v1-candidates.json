@@ -1,0 +1,171 @@
+{
+ "source": {
+  "repo": "https://github.com/SWE-bench/experiments",
+  "commit": "40f164d5b8f1d249bf95a6df8b74b577fd8e519d",
+  "dataset": "SWE-bench/SWE-bench_Verified@78f471bf655a3137b2e8a75af1501690ec009ec3"
+ },
+ "rule": "difficulty in {1-4 hours, >4 hours}; exclude astropy__astropy-13579 (already run); keep 0.09 <= modern <= 0.75 where modern = share of submissions dated >= 2025-08 that resolved it",
+ "peers": "6 open ~30B submissions (see scripts/select_hard_candidates.py PEERS); peers = how many of them resolved it",
+ "candidates": [
+  {
+   "id": "django__django-13128",
+   "diff": "1-4 hours",
+   "all": 0.48,
+   "modern": 0.7258064516129032,
+   "peers": 0,
+   "calls": 42
+  },
+  {
+   "id": "django__django-15268",
+   "diff": "1-4 hours",
+   "all": 0.4857142857142857,
+   "modern": 0.7096774193548387,
+   "peers": 2,
+   "calls": 41
+  },
+  {
+   "id": "django__django-14631",
+   "diff": "1-4 hours",
+   "all": 0.4,
+   "modern": 0.6290322580645161,
+   "peers": 1,
+   "calls": 50
+  },
+  {
+   "id": "django__django-15128",
+   "diff": "1-4 hours",
+   "all": 0.5028571428571429,
+   "modern": 0.6290322580645161,
+   "peers": 1,
+   "calls": 53
+  },
+  {
+   "id": "pydata__xarray-3993",
+   "diff": "1-4 hours",
+   "all": 0.41714285714285715,
+   "modern": 0.5967741935483871,
+   "peers": 0,
+   "calls": 36
+  },
+  {
+   "id": "sympy__sympy-13878",
+   "diff": ">4 hours",
+   "all": 0.4685714285714286,
+   "modern": 0.5645161290322581,
+   "peers": 1,
+   "calls": 91
+  },
+  {
+   "id": "django__django-16560",
+   "diff": "1-4 hours",
+   "all": 0.2742857142857143,
+   "modern": 0.45161290322580644,
+   "peers": 2,
+   "calls": 50
+  },
+  {
+   "id": "pytest-dev__pytest-5787",
+   "diff": "1-4 hours",
+   "all": 0.25142857142857145,
+   "modern": 0.41935483870967744,
+   "peers": 1,
+   "calls": 51
+  },
+  {
+   "id": "scikit-learn__scikit-learn-25102",
+   "diff": "1-4 hours",
+   "all": 0.32,
+   "modern": 0.41935483870967744,
+   "peers": 2,
+   "calls": 49
+  },
+  {
+   "id": "sympy__sympy-12489",
+   "diff": "1-4 hours",
+   "all": 0.17142857142857143,
+   "modern": 0.4032258064516129,
+   "peers": 0,
+   "calls": 68
+  },
+  {
+   "id": "pytest-dev__pytest-6197",
+   "diff": "1-4 hours",
+   "all": 0.22857142857142856,
+   "modern": 0.3870967741935484,
+   "peers": 1,
+   "calls": 65
+  },
+  {
+   "id": "django__django-15503",
+   "diff": "1-4 hours",
+   "all": 0.19428571428571428,
+   "modern": 0.3548387096774194,
+   "peers": 0,
+   "calls": 45
+  },
+  {
+   "id": "django__django-11138",
+   "diff": "1-4 hours",
+   "all": 0.13142857142857142,
+   "modern": 0.3225806451612903,
+   "peers": 0,
+   "calls": 46
+  },
+  {
+   "id": "astropy__astropy-14369",
+   "diff": "1-4 hours",
+   "all": 0.16,
+   "modern": 0.24193548387096775,
+   "peers": 0,
+   "calls": 39
+  },
+  {
+   "id": "django__django-11885",
+   "diff": "1-4 hours",
+   "all": 0.09714285714285714,
+   "modern": 0.22580645161290322,
+   "peers": 1,
+   "calls": 54
+  },
+  {
+   "id": "django__django-15957",
+   "diff": "1-4 hours",
+   "all": 0.08,
+   "modern": 0.20967741935483872,
+   "peers": 0,
+   "calls": 53
+  },
+  {
+   "id": "sphinx-doc__sphinx-8548",
+   "diff": "1-4 hours",
+   "all": 0.09714285714285714,
+   "modern": 0.20967741935483872,
+   "peers": 0,
+   "calls": 72
+  },
+  {
+   "id": "sympy__sympy-14248",
+   "diff": "1-4 hours",
+   "all": 0.06857142857142857,
+   "modern": 0.14516129032258066,
+   "peers": 0,
+   "calls": 88
+  },
+  {
+   "id": "django__django-13344",
+   "diff": "1-4 hours",
+   "all": 0.04,
+   "modern": 0.11290322580645161,
+   "peers": 0,
+   "calls": 58
+  },
+  {
+   "id": "django__django-12325",
+   "diff": "1-4 hours",
+   "all": 0.10857142857142857,
+   "modern": 0.0967741935483871,
+   "peers": 0,
+   "calls": 35
+  }
+ ]
+}
