@@ -2,7 +2,7 @@
 
 ForgePilot——部署在企业服务器上的 coding agent 平台：以 pi-agent-core 的执行循环和 pi-ai 的模型层为基础，用 TypeScript 自研工具、上下文压缩与会话，并在其上构建编排层（工单理解与路由）、"复现 → 修复 → 验证"修复循环、长期记忆与自我改进、沙箱，提供对话（单仓库问答）、任务、评审三种模式的网页工作台；身份与权限交给企业已有系统，不自建鉴权；评测与微调用 Python。
 
-pi：<https://github.com/earendil-works/pi>。以未修改的依赖形式使用，不修改、不 fork 它的源码。复用 pi 的执行循环与模型层；工具、上下文压缩与会话由本项目实现，并以 pi 自带的 Harness（pi-coding-agent）作为评测对照（`docs/specs/decisions/018-server-deployment-enterprise-identity-agent-core.md`，修订 001）。
+pi：<https://github.com/earendil-works/pi>。以未修改的依赖形式使用，不修改、不 fork 它的源码。复用 pi 的执行循环与模型层；工具、上下文压缩与会话由本项目实现，并以 Claude Code（接同一模型 Qwen3.6-35B-A3B）作为评测对照（`docs/specs/decisions/018-server-deployment-enterprise-identity-agent-core.md`，修订 001；对照组见 `decisions/020-claude-code-same-model-as-control.md`）。
 
 本文件是规范索引和硬规则摘要。完整工作流见 `docs/workflow.md`，两者冲突时以 `docs/workflow.md` 为准。
 
