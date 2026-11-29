@@ -38,11 +38,11 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 |---|---|---|---|
 | 20 | 执行方式与分支 | 每个小任务一个子 agent + 审查 + ponytail-review 后停下；分支 `step-24-core`（从 `step-pivot-018` 切出）。**已定**（作者 2026-11-29："第20项按你的建议，新会话开T24-1"） | T24-1 |
 | 13 | Python 测试"不需要修改"与工具名冲突 | 新建 core 版评测配置，`eval/tests/test_run_task.py:29` 改 1 行指向它，产品代码不动 | T24-S |
-| 14 | core 没有自动重试 | 在流式函数外包一层重试（429/5xx/连接错误，最多 3 次，指数退避） | T24-2 |
-| 16 | 系统提示词 | 自写短提示词（原文见 T24-2），T28 报告列为差异 | T24-2 |
-| 24 | bash 的环境变量 | 继承父进程环境，但去掉名字匹配 `/KEY\|TOKEN\|SECRET\|PASSWORD\|CREDENTIAL/i` 的变量；不用白名单（SWE-bench 容器靠 PATH 与 conda 变量跑测试，白名单会把测试弄坏） | T24-2 |
-| 25 | bash 默认超时 | 默认 300 秒、上限 1200 秒（pi 没有默认超时；120 秒会截断 django 等的测试）；登记为待验证的偏离 | T24-2 |
-| 12 | bash 截断后的全文输出 | 不保存，提示用 `head`/`grep` 重跑（存在仓库里会混进评测提取的 patch） | T24-2 |
+| 14 | core 没有自动重试 | 在流式函数外包一层重试（429/5xx/连接错误，最多 3 次，指数退避）。**已定**（作者 2026-11-29："T24-2 的几项都按你的建议"） | T24-2 |
+| 16 | 系统提示词 | 自写短提示词（原文见 T24-2），T28 报告列为差异。**已定**（作者 2026-11-29："T24-2 的几项都按你的建议"） | T24-2 |
+| 24 | bash 的环境变量 | 继承父进程环境，但去掉名字匹配 `/KEY\|TOKEN\|SECRET\|PASSWORD\|CREDENTIAL/i` 的变量；不用白名单（SWE-bench 容器靠 PATH 与 conda 变量跑测试，白名单会把测试弄坏）。**已定**（作者 2026-11-29："T24-2 的几项都按你的建议"） | T24-2 |
+| 25 | bash 默认超时 | 默认 300 秒、上限 1200 秒（pi 没有默认超时；120 秒会截断 django 等的测试）；登记为待验证的偏离。**已定**（作者 2026-11-29："T24-2 的几项都按你的建议"） | T24-2 |
+| 12 | bash 截断后的全文输出 | 不保存，提示用 `head`/`grep` 重跑（存在仓库里会混进评测提取的 patch）。**已定**（作者 2026-11-29："T24-2 的几项都按你的建议"） | T24-2 |
 | 6 | 运行结束时还有未送出的插话 | 报"未送达"，不自动 `continue()` | T24-3 |
 | 7 | 空闲时收到插话 | 拒绝，回 `not_running` | T24-3 |
 | 8 | 插话模式 | `"all"` | T24-3 |
@@ -82,13 +82,15 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 - Create: `tests/integration/core-steer.test.ts`、`tests/integration/core-steer.property.test.ts`；`scripts/steer-spike.ts`（一次性页面，保留作证据）
 - Modify: `packages/engine-runner/package.json`（加 `@earendil-works/pi-agent-core@1.5.1`、`@earendil-works/pi-ai@1.5.1`）、根 `package.json`（devDependency `fast-check`）；`docs/specs/tasks.md`（T1 状态改 `[~]`，T24 验收 3 要求开工即改）
 
-- [ ] **Step 1：写失败测试** `steer message reaches the model request right after the in-flight tool call`：fake-openai-server 脚本化 3 轮（工具 `slow` → 工具 `slow` → 文本）；`slow` 执行时等测试控制的 promise，其间 `agent.steer({role:"user", content:"STEER-1", timestamp})`，再放行。断言：第 1 个请求不含 `STEER-1`；第 2 个请求含它且位于第 1 个工具结果之后；第 1 轮工具确实执行了。
-- [ ] **Step 2：写性质测试**（设计见 steer-state-machine.md 第 4 节）：用 pi-ai faux 模型并记录每次请求的上下文与中止标志；生成器为每轮 0–3 个工具或纯文本、插话和 abort 落在 14 个钩子时刻之一、两种 `steeringMode`、并行或顺序执行工具、可选 `finishTurn` 返回 end。被测对象是 core 本身加一个测试内的记账函数（与 T24-3 的 runner 补充同逻辑）。断言 INV：每条插话要么恰好出现在之后某一次请求中一次，要么在收尾时被列为未送达；收尾后队列为空。`numRuns: 300`。
-- [ ] **Step 3：运行确认失败**：`pnpm vitest run tests/integration/core-steer*.test.ts` → FAIL（未装依赖）。
-- [ ] **Step 4：加依赖并让测试通过**（`new Agent({ streamFn: streamSimple, initialState: {...} })`，模型对象手写指向 fake server）。
-- [ ] **Step 5：运行确认通过** → PASS；性质测试若找到反例，把反例写成固定用例并报告。
-- [ ] **Step 6：spike 页面** `scripts/steer-spike.ts`：`node:http` 起 127.0.0.1，`GET /` 是一个输入框页面，`POST /steer` 调 `agent.steer()`；agent 用 fake server 与 10 秒的 `slow` 工具；终端打印每个请求的最后一条用户消息。手动跑一次，把命令与输出贴进实现说明。
-- [ ] **Step 7：判定**：通过 → 提交 `test(step24): 插话 spike 与性质测试`，停下；**不通过 → 停下报告，不做后面的小任务**。
+- [x] **Step 1：写失败测试** `steer message reaches the model request right after the in-flight tool call`：fake-openai-server 脚本化 3 轮（工具 `slow` → 工具 `slow` → 文本）；`slow` 执行时等测试控制的 promise，其间 `agent.steer({role:"user", content:"STEER-1", timestamp})`，再放行。断言：第 1 个请求不含 `STEER-1`；第 2 个请求含它且位于第 1 个工具结果之后；第 1 轮工具确实执行了。
+- [x] **Step 2：写性质测试**（设计见 steer-state-machine.md 第 4 节）：用 pi-ai faux 模型并记录每次请求的上下文与中止标志；生成器为每轮 0–3 个工具或纯文本、插话和 abort 落在 14 个钩子时刻之一、两种 `steeringMode`、并行或顺序执行工具、可选 `finishTurn` 返回 end。被测对象是 core 本身加一个测试内的记账函数（与 T24-3 的 runner 补充同逻辑）。断言 INV：每条插话要么恰好出现在之后某一次请求中一次，要么在收尾时被列为未送达；收尾后队列为空。`numRuns: 300`。
+- [x] **Step 3：运行确认失败**：`pnpm vitest run tests/integration/core-steer*.test.ts` → FAIL（未装依赖）。
+- [x] **Step 4：加依赖并让测试通过**（`new Agent({ streamFn: streamSimple, initialState: {...} })`，模型对象手写指向 fake server）。
+- [x] **Step 5：运行确认通过** → PASS；性质测试若找到反例，把反例写成固定用例并报告。
+- [x] **Step 6：spike 页面** `scripts/steer-spike.ts`：`node:http` 起 127.0.0.1，`GET /` 是一个输入框页面，`POST /steer` 调 `agent.steer()`；agent 用 fake server 与 10 秒的 `slow` 工具；终端打印每个请求的最后一条用户消息。手动跑一次，把命令与输出贴进实现说明。
+- [x] **Step 7：判定**：通过 → 提交 `test(step24): 插话 spike 与性质测试`，停下；**不通过 → 停下报告，不做后面的小任务**。
+
+**执行记录（2026-11-29）**：提交 d7d7c62（spike 与性质测试）、0afed49（补模型出错轮次与 14 个钩子覆盖断言、整理实现说明）。`pnpm typecheck && pnpm test` → 28 个文件、554 个测试通过；性质测试 `numRuns: 300`、seed 20261129，无反例；加入出错轮次后 P10 前提补"没有模型出错"（对照 `agent-loop.js:148-158` 核实，P1–P9 未改），分析文档已追加勘误。规格+质量审查、ponytail-review、修补复审均通过。偏差见 `docs/reviews/step24-core-engine.md`，偏差 1 作者已确认（"确认第1项，按你的建议做修"）。作者同意勾选（2026-11-29："可以追加勘误，勾掉 T24-1"）。
 
 ### T24-2：CoreEngine 替换 PiEngine，只接 bash（验收 2；同时是"core + 仅 bash"参照组）
 

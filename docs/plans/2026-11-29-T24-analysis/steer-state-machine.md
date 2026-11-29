@@ -7,6 +7,8 @@
 - 结论都用探针做了实测：`scripts/t24-analysis/steer-probe.mjs`（用 pi-ai 的 `createFauxCore` 作假模型，并记录每次模型请求里的 user 消息）。
   每条结论后面的「探针 X」指这份脚本里的用例，输出贴在第 6 节。
 
+> **勘误（2026-11-29，追加；正文不改）**：1.2 状态图中 `Streaming --> Ending: stopReason=error|aborted` 一条画成直接进入 Ending，不准确。`L:148-158` 的硬退出路径在返回前仍会 `await config.finishTurn?.(...)`、发出 `turn_end` 和 `agent_end`，只是**不取队列**（取队列只在 `L:90`、`L:116`、`L:191`）。所以硬退出时落在 finishTurn 钩子或 turn_end 监听器里的插话同样留在队列、属于 V2，记账应报"未送达"。结论"硬退出不经过 D1"不变。由 T24-1 性质测试加入"模型出错"轮次后发现（提交 0afed49，反例已固定为用例）。
+
 ---
 
 ## 0. 机制总览（先看这个）
