@@ -113,9 +113,9 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
   - `class CoreEngine`：构造参数、`run(task)`、`cancel()`、`disposed` 与 `PiEngine` 相同；`steer` 在 T24-3 加
   - `buildSystemPrompt(roots: ToolRoots, contextFiles): string`
 
-- [ ] **Step 1：先改契约**（engine.md、agent-events.md，新建 tools.md 的 bash 一节：参数、上限、三态、风险"高"、`replay: never`、可见性只靠容器）。
-- [ ] **Step 2：写失败测试**：bash——`runs in the write root`、`nonzero exit is an error with output and exit code`、`truncates long output keeping the tail and says so`、`kills the whole process group on timeout`（`sleep 30 & echo $! > pid; wait`，timeoutSec 1，之后 `process.kill(pid, 0)` 抛 ESRCH）、`abort signal stops the command`、`secret-looking env vars are not inherited`（父进程设 `FAKE_API_KEY`，子进程 `env` 输出中没有）；引擎——原 `pi-engine.test.ts` 全部场景（自然结束→`run.settled`、模型错误→`run.failed` 带 `errorMessage`、中途取消→`run.cancelled` 且清理后才发、拦截 block 时工具不执行且模型收到原因、诊断文件打不开→首事件 `run.failed`），新增 `sessionDir present → not_implemented`、`snapshot.engine.name === "pi-agent-core"`；重试（#14 同意时）——`retries a 503 then succeeds`、`does not retry 401`。运行 `pnpm test` → 这些用例 FAIL。
-- [ ] **Step 3：实现**。要点（其余照搬 `PiEngine` 现有逻辑与注释里的理由）：
+- [x] **Step 1：先改契约**（engine.md、agent-events.md，新建 tools.md 的 bash 一节：参数、上限、三态、风险"高"、`replay: never`、可见性只靠容器）。
+- [x] **Step 2：写失败测试**：bash——`runs in the write root`、`nonzero exit is an error with output and exit code`、`truncates long output keeping the tail and says so`、`kills the whole process group on timeout`（`sleep 30 & echo $! > pid; wait`，timeoutSec 1，之后 `process.kill(pid, 0)` 抛 ESRCH）、`abort signal stops the command`、`secret-looking env vars are not inherited`（父进程设 `FAKE_API_KEY`，子进程 `env` 输出中没有）；引擎——原 `pi-engine.test.ts` 全部场景（自然结束→`run.settled`、模型错误→`run.failed` 带 `errorMessage`、中途取消→`run.cancelled` 且清理后才发、拦截 block 时工具不执行且模型收到原因、诊断文件打不开→首事件 `run.failed`），新增 `sessionDir present → not_implemented`、`snapshot.engine.name === "pi-agent-core"`；重试（#14 同意时）——`retries a 503 then succeeds`、`does not retry 401`。运行 `pnpm test` → 这些用例 FAIL。
+- [x] **Step 3：实现**。要点（其余照搬 `PiEngine` 现有逻辑与注释里的理由）：
   - 拦截：`beforeToolCall: async ({toolCall, args}) => { const r = await decide({callId: toolCall.id, toolName: toolCall.name, input: args}, signal); return r.decision === "allow" ? undefined : { block: true, reason: r.reason } }`，钩子里不含规则（验收 2）。
   - 终止判定：core 没有 `agent_settled`，以 `await agent.prompt(task.prompt)` 返回为静止信号：已取消→`run.cancelled`；最后一条助手消息 `stopReason === "error"`→`run.failed{reason: errorMessage}`；否则 `run.settled`。清理顺序：`coordinator.cancelAll` → `abort` → `agent.abort()` → `agent.waitForIdle()` → recorder close → 删 scratch。
   - 采样参数：pi-ai 的 `Model.samplingParams` 能带 `top_p`（types.d.ts:677），但对照组靠模型代理补 `top_p`；为了两组口径一致，本任务**不**在模型配置里设，仍由代理补，T28 报告注明。
@@ -126,8 +126,10 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
     When the task is done, reply with a short summary of what you changed.
     ```
     多仓库时（019）追加一行 `Read-only repositories: {roots.read 中除 write 外的路径}`；之后每个上下文文件追加 `\n\n<context-file repo="{repo}" path="{path}" commit="{sourceCommit}">\n{content}\n</context-file>`；snapshot 的 `contextFiles` 由运行器从拼进提示词的列表算 sha256（不照抄启动参数，T1 第 11 条）。
-- [ ] **Step 4：运行确认通过**：`pnpm typecheck && pnpm test` 全绿；`grep -rn "pi-coding-agent" packages/` 无输出；`pnpm check:pi` 通过。
-- [ ] **Step 5：提交** `refactor(step24): engine-runner 改接 pi-agent-core，先只接 bash`。
+- [x] **Step 4：运行确认通过**：`pnpm typecheck && pnpm test` 全绿；`grep -rn "pi-coding-agent" packages/` 无输出；`pnpm check:pi` 通过。
+- [x] **Step 5：提交** `refactor(step24): engine-runner 改接 pi-agent-core，先只接 bash`。
+
+**执行记录（2026-11-29）**：提交 cad1476（契约）、3125ef1（改接 core，只接 bash）；返修三轮：9d1ad0d、2c8572d（运行结束杀 bash 进程组、清理空断言与小修）→ 4c0ede0、8f34646、d34b4ee（进程组逐个结束并移到等待 agent 停下之前；ESRCH、EPERM 视为已结束；t1-real-run 以 `--tools bash` 启动）→ ccb389a（EPERM 测试）。`pnpm typecheck && pnpm test` → 27 个文件、530 个测试通过、6 个跳过（t1-real-run 中依赖 read/grep 的用例，标"等 T24-4/T24-5 加回 read/search 后恢复"，T24-5 验收要求归零）；`grep -rn "pi-coding-agent" packages/`（排除 node_modules）无输出；`pnpm check:pi` 通过。未运行：Python 评测测试（主工作区无 venv，改到 T24-S）、真实模型。规格+质量审查、ponytail-review、三轮修补复审均通过。偏差见 `docs/reviews/step24-core-engine.md`（第 18–20 行作者已确认）。作者同意勾选（2026-11-29："EPERM 维持现状，加个小测试，T24-2 同意"）。
 
 ### T24-3：插话经协议进入 runner；T1 第 7、8、10、11 条在 core 上的回归（验收 1、3）
 
