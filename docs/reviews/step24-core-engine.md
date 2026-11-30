@@ -313,3 +313,11 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - RED：`pnpm vitest run tests/unit/tools-file.test.ts tests/integration/tools-hostile.test.ts tests/integration/tools-diff.test.ts` → `Tests 8 failed | 41 passed (49)`：`expected 'file not found: ~/.ssh/id_rsa' to match /^paths starting with ~ are not suppor…/`、`expected '[warning] hp.txt has 2 hard links; an…' to be '[partial] 1 lines longer than 2000 ch…'`、`got 'huge.bin is a binary file; not shown'`、`ENAMETOOLONG: name too long, lstat '…/.nnnn….py.93f68516d2f8.tmp'`、`got 'ELOOP: too many symbolic links encoun…'` 等。
 - GREEN：同一命令 → `Tests 49 passed (49)`；`pnpm typecheck && pnpm test` → `Test Files 32 passed (32)`、`Tests 589 passed | 6 skipped (595)`；`pnpm check:pi` 通过；tools-hostile 整文件连跑 5 次均 `21 passed`。
 - 未运行：Python 评测测试；真实模型；临时文件重名重试没有直接测试（随机名无法在测试里强制撞名，不为此加注入参数）；同一进程里的工具调用是同步执行的，"并行写入"测试实际按顺序执行，防的是调用之间互相影响（残留、误删），不能证明跨进程交错写入安全。
+
+## T24-4.7 返修 2（2026-11-30 追加）
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 18. 补上作者要的"冲突时重试；清理只删自己创建的文件"的直接测试：新文件 `tests/unit/tools-write-collision.test.ts` 只在本文件 mock `node:crypto` 的 `randomBytes`（默认走真实实现），目录里事先放一个别人的 `.fp-00000000`：(a) 第一次返回全 0（撞名）→ 换名后写入成功，别人的文件内容与存在都不变、不留临时文件，`randomBytes` 被调用 2 次；(b) 一直返回全 0 → 5 次后失败 `cannot write t.py: EEXIST`，目标与别人的文件都不变。RED：去掉重试时两条都失败（`expected "spy" to be called 5 times, but got 1 times`）；把"记下临时名"移到打开之前（会误删撞名的别人的文件）时 (b) 失败；恢复后通过，生产代码没有为测试加注入参数。原来的"两个并行写入"测试改名为 `two writes in the same directory leave no temp files and keep a foreign .fp file`，并注明进程内工具调用是同步的，真正交错只能来自另一个进程，由 wx + 重试兜住。tools-hostile 结束干扰进程组时忽略 ESRCH / EPERM | 作者原话（2026-11-30）："第 5 条临时文件：改为"固定前缀 + 随机后缀"的短名字（如 `.fp-<8位十六进制>`），用 wx 模式创建，冲突时重试；清理只删自己创建的文件。加测试：同一目录两个并行写入互不干扰。" | 确认人：作者（2026-11-30，原话见左） | 无 |
+
+验证（返修 2）：`pnpm vitest run tests/unit/tools-file.test.ts tests/unit/tools-write-collision.test.ts tests/integration/tools-hostile.test.ts tests/integration/tools-diff.test.ts` → `Tests 51 passed (51)`；`pnpm typecheck && pnpm test` → `Test Files 33 passed (33)`、`Tests 591 passed | 6 skipped (597)`；tools-hostile 连跑 3 次均 `21 passed`。
