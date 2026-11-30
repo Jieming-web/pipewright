@@ -129,11 +129,11 @@
 
 **工具进程**：bash 工具的子进程单独成一个进程组，不在 runner 的进程组里。超时、取消时向它的整个进程组发 `SIGKILL`；运行结束的清理中（自然结束、失败、取消都走这一步，在中止 agent 之后、等它停下之前，因而在终止事件之前，等待超过 5 秒清理时限时也已执行）向本次运行中 bash 启动过的每个进程组发 `SIGKILL`；某个组结束失败时其余组照样尝试，全部尝试完再按清理失败报告第一个错误（ESRCH、EPERM 视为该组已结束，见 `tools.md` 1.2），包括命令已正常退出、只留下后台子进程的（`tools.md` 1.2；作者 2026-11-29："运行结束时杀掉 bash 的整个进程组"）；runner 被强杀时正在运行的工具可能残留。这是已知限制，由沙箱任务用容器或 cgroup 整体回收（作者 2026-11-23 决定）。
 
-**激活工具**：runner 启动参数 `--tools <名字,名字>` 指定 `tools.md` 的工具清单（`TOOL_NAMES`，T24-4 起为 `read, edit, write, bash`）中激活哪些，只有它们会声明给模型；未给时激活清单中的全部工具；名字为空或不在清单中时，runner 不监听、非零退出。系统提示词是固定短文本（决定 #16），不随工具清单变化。声明清单只是第一道防线：调用方拦截仍须拒绝清单之外的工具（作者 2026-11-24 决定；T24-2 改为本项目工具清单）。
+**激活工具**：runner 启动参数 `--tools <名字,名字>` 指定 `tools.md` 的工具清单（`TOOL_NAMES`，T24-5 起为 `read, edit, write, bash, search`）中激活哪些，只有它们会声明给模型；未给时激活清单中的全部工具；名字为空或不在清单中时，runner 不监听、非零退出。系统提示词是固定短文本（决定 #16），不随工具清单变化。声明清单只是第一道防线：调用方拦截仍须拒绝清单之外的工具（作者 2026-11-24 决定；T24-2 改为本项目工具清单）。
 
 **思考级别**：runner 启动参数 `--thinking <级别>` 设置 pi-agent-core 的思考级别，取值为 core 支持的级别名（off/minimal/low/medium/high/xhigh/max）；模型条目不支持思考时按 pi-ai `clampThinkingLevel` 降级；未给时为 `off`（与此前行为一致）；不认识的取值时 runner 不监听、非零退出。思考内容只在原始事件中，不进入 `message.completed` 等交给调用方的最终回答文本（作者 2026-11-24 决定）。
 
-**外部程序与离线**：~~pi 的 grep 依赖 ripgrep，runner 要求 `rg` 在 PATH 上，由部署方安装。runner 进程设 `PI_OFFLINE=1`，pi 不得在运行时联网下载工具或包；缺 `rg` 时 grep 调用以错误结果返回，不静默下载（作者 2026-11-24 决定）。~~ T24-2 起 runner 不再含 pi-coding-agent（也就没有会联网下载的 pi 内置工具），只有 bash，不依赖 `rg`，也不再设 `PI_OFFLINE`；搜索工具对外部程序的要求在 T24-5 重新规定。
+**外部程序与离线**：~~pi 的 grep 依赖 ripgrep，runner 要求 `rg` 在 PATH 上，由部署方安装。runner 进程设 `PI_OFFLINE=1`，pi 不得在运行时联网下载工具或包；缺 `rg` 时 grep 调用以错误结果返回，不静默下载（作者 2026-11-24 决定）。~~ T24-2 起 runner 不再含 pi-coding-agent（也就没有会联网下载的 pi 内置工具），只有 bash，不依赖 `rg`，也不再设 `PI_OFFLINE`；搜索工具对外部程序的要求在 T24-5 重新规定。T24-5 起：search 要求 PATH 上有 BSD grep 或 GNU grep ≥ 2.12（`retrieval.md` 2.1），不需要 `rg`，不联网。
 
 **会话根目录**：runner 启动时必须配置 `sessionsRoot`（CLI `--sessions-root`），没有默认值。~~`start_task.sessionDir` 只能是它下面的相对路径；绝对路径、`..` 越界、经软链接跳出根目录时，任务以带原因的 `run.failed` 结束，不创建会话（作者 2026-11-23 决定）。~~ T24-2 起 `sessionDir` 返回 `not_implemented`（见 2.1），会话存储在 T25 实现，届时重新规定 `sessionDir` 的校验。
 
@@ -186,3 +186,4 @@
 | 2026-11-29 | 引擎改为 pi-agent-core（`RunSnapshot.engine.name` 为 `pi-agent-core`）：`sessionDir` 返回 `not_implemented`；`--tools` 改为本项目工具清单（T24-2 只有 bash，未给时全部激活）；模型请求重试改由本项目重试层实现（规则不变：最多 3 次、2/4/8 秒）；工具进程按进程组结束；不再依赖 `rg`、不设 `PI_OFFLINE`；诊断录制改为 core 事件 | 018（改接 pi-agent-core）；T24 计划 #14、#16；T24-2 | T24-S 评测、engine-client、T2 评测框架 |
 | 2026-11-29 | 新增客户端消息 `steer`、错误码 `not_running`、2.5 插话（送达三分类与 `steer.undelivered` 报告）；2.3 清理中放行 `steer.undelivered` 作为第二个例外；`steer` 的 `run_finished` 不关闭连接 | 决定 #6/#7/#8（作者 2026-11-29）；T24-3 | engine-client（`steer(text)`）、T26 网页；Python 客户端不受影响（不发 `steer`） |
 | 2026-11-30 | 激活工具：工具清单改为 `read, edit, write, bash`（`tools.md` 1.3–1.6） | T24-4；#18（作者 2026-11-30："都按建议"） | runner `--tools`、调用方拦截 |
+| 2026-11-30 | 激活工具：工具清单加 `search`（`tools.md` 1.7、`retrieval.md`）；search 要求 PATH 上有 BSD grep 或 GNU grep ≥ 2.12 | T24-5；#18；018 决定 9 | runner `--tools`、调用方拦截、部署镜像（需要 grep） |

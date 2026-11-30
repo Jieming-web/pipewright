@@ -2,7 +2,7 @@
 
 > 职责：runner 交给 pi-agent-core 的工具的名字、参数、上限、结果三态与风险。不写内部实现。
 
-- **提供方**：`packages/engine-runner/src/tools/`（`result.ts`、`roots.ts`、`bash.ts`、`read.ts`、`edit.ts`、`write.ts`）；工具清单 `TOOL_NAMES` 在 `core-agent.ts`
+- **提供方**：`packages/engine-runner/src/tools/`（`result.ts`、`roots.ts`、`bash.ts`、`read.ts`、`edit.ts`、`write.ts`、`search.ts`）；工具清单 `TOOL_NAMES` 在 `core-agent.ts`；search 经 `Retriever`（`retrieval.md`）
 - **调用方**：pi-agent-core 的执行循环（模型发起的工具调用）；runner 启动参数 `--tools`（见 `engine.md` 激活工具）；调用方拦截（`intercept_request` 里的 `toolName` / `input` 就是本文的工具名与参数）
 - **相关设计**：design.md 3.13（工具结果三态）；decisions/019（工具边界 `ToolRoots`）、021（工具按验收最低要求实现）；T24 计划决定 #9、#10、#11、#12、#18、#24、#25
 
@@ -16,7 +16,7 @@
   - `partial`：结果被截断或缺了一部分；文本**首行**是 `[partial] <缺了什么>`，没有例外（硬链接警告排在它后面，见 1.3）。
   - `failed`：工具以错误结束（core 的约定是抛出异常），模型收到 `isError: true` 的工具结果，文本写明原因。
 - 成功结果的 `details.status` 是 `complete` 或 `partial`；失败结果没有 `details.status`（core 用异常文本生成结果）。
-- 工具清单 `TOOL_NAMES`：T24-4 起为 `["read", "edit", "write", "bash"]`（#18），搜索工具 `search` 在 T24-5 追加。
+- 工具清单 `TOOL_NAMES`：T24-5 起为 `["read", "edit", "write", "bash", "search"]`（#18）。
 
 ### 1.2 bash
 
@@ -92,6 +92,21 @@
 | 风险 | 中：只写 `ToolRoots.write` 内的文件 |
 | 重放 | `replay: "never"` |
 
+### 1.7 search
+
+| 项 | 约定 |
+|---|---|
+| 名字 | `search` |
+| 给模型的描述 | `Search file contents with a regular expression (POSIX extended, like grep -E: use [0-9], not \d). path is a directory or file to search (default: the working directory). Each hit is shown as path:line: text. Shows at most maxHits hits (default 100); lines longer than 500 characters are cut. Binary files and .git directories are skipped; symbolic links inside directories are not followed. A first line starting with [partial] says what was left out. Paths are relative to the working directory or absolute inside the repository roots; paths starting with ~ and file: URLs are rejected, environment variables are not expanded.` |
+| 参数 | `pattern: string`（必填）；`path?: string`；`ignoreCase?: boolean`；`maxHits?: integer ≥ 1`（缺省 100）。没有 pi grep 的 `glob`、`literal`、`context`、`limit`：多给的参数由 core 的参数校验拒绝，工具不执行 |
+| 执行 | 经 `Retriever.search`（`retrieval.md`）；MVP 唯一实现是 grep（018 决定 9），边界、遍历与三态见 `retrieval.md` 第 2 节 |
+| 输出 | 每条命中一行 `<path>:<行号>: <内容>`（与 pi 相同）；`<path>` 在 `ToolRoots.write` 内时相对它，否则为绝对路径；有硬链接警告时每个文件一行 `[warning] …`（1.3），排在 `[partial]` 之后、命中之前 |
+| 成功 | 有命中：`complete`；没有命中：`complete`，文本 `No matches found`（与 pi 相同） |
+| partial | 首行 `[partial] <Retriever 的 missing>`：超过 `maxHits`、有行被截、有命中在根外被丢弃、部分文件无法读取（`retrieval.md` 2.3） |
+| 失败 | `failed`，文本为 `Retriever` 的 `missing`：grep 的 stderr 原文（正则非法、路径不存在）、越界拒绝（1.3）、`search aborted` |
+| 风险 | 低：只读 `ToolRoots.read` 内的文件 |
+| 重放 | `replay: "safe"` |
+
 ## 2. 行为约定
 
 - 所有工具调用先经调用方拦截（`engine.md` 2.2）；被拦截拒绝时工具不执行，模型收到拒绝原因。
@@ -111,6 +126,8 @@
 | edit 0 处或多处匹配 | `failed`，文件不变，文本写明匹配次数 | 重新 read 后给出逐字一致、唯一的 `oldText` |
 | read 超过上限或有长行 | `partial`，首行说明缺了什么与怎样继续 | 按提示的 `offset` 继续读 |
 | 硬链接 | 照常执行，首行警告（1.3） | 留意内容可能来自根外 |
+| search 正则非法、路径不存在 | `failed`，文本为 grep 的报错 | 修正 pattern / path；不能当成"没有结果" |
+| search 命中超过 `maxHits` | `partial`，首行说明还有更多 | 缩小 pattern / path，或加大 `maxHits` |
 
 ## 4. 示例
 
@@ -136,3 +153,4 @@
 | 2026-11-29 | bash：运行结束时结束本次运行启动过的全部进程组（含已正常退出、留下后台子进程的命令）；工具描述的末行说明改为"退出码或命令被停止的原因" | 作者 2026-11-29（T24-2 返修 1） | engine-runner、T24-S 评测 |
 | 2026-11-30 | 新增 read / edit / write（1.4–1.6）与路径边界（1.3）；`TOOL_NAMES` 改为 `read, edit, write, bash` | T24-4；#9、#10、#11、#18（作者 2026-11-30："都按建议"）；021 决定 3 | engine-runner、调用方拦截（新工具名）、T24-5、T24-S 评测 |
 | 2026-11-30 | 路径：`~` 开头与 `file:` URL 改为直接拒绝，`@` 开头按普通相对路径；`[partial]` 恒在首行，硬链接警告排其后；临时文件改名 `.fp-<8 位十六进制>`、重名重试；64MB 上限；系统错误统一为 `cannot resolve/open/write <path>: <错误码>`；写明 rename 的两条已知限制 | T24-4 返修 1；作者 2026-11-30："除以下两处外都按建议：1. 第 1 条：拒绝 `~` 和 `file://` 开头的路径；`@` 开头的路径按普通相对路径处理……2. 第 5 条临时文件：改为“固定前缀 + 随机后缀”的短名字……" | engine-runner、T24-S 评测 |
+| 2026-11-30 | 新增 search（1.7，经 `retrieval.md` 的 `Retriever`）；`TOOL_NAMES` 改为 `read, edit, write, bash, search` | T24-5；018 决定 9；#11、#18；021 决定 3 | engine-runner、调用方拦截（新工具名）、T24-S 评测 |
