@@ -97,13 +97,13 @@
 | 项 | 约定 |
 |---|---|
 | 名字 | `search` |
-| 给模型的描述 | `Search file contents with a regular expression (POSIX extended, like grep -E: use [0-9], not \d). path is a directory or file to search (default: the working directory). Each hit is shown as path:line: text. Shows at most maxHits hits (default 100); lines longer than 500 characters are cut. Binary files and .git directories are skipped; symbolic links inside directories are not followed. A first line starting with [partial] says what was left out. Paths are relative to the working directory or absolute inside the repository roots; paths starting with ~ and file: URLs are rejected, environment variables are not expanded.` |
+| 给模型的描述 | `Search file contents with a regular expression (POSIX extended, like grep -E: use [0-9], not \d). path is a directory or file to search (default: the working directory). Each hit is shown as path:line: text. Shows at most maxHits hits (default 100) or 50KB; lines longer than 500 characters are cut. Binary files, devices and directories named .git, node_modules, .venv, venv, __pycache__, .tox, dist, build or .mypy_cache are skipped unless path points into them; symbolic links inside directories are not followed. A first line starting with [partial] says what was left out. Paths are relative to the working directory or absolute inside the repository roots; paths starting with ~ and file: URLs are rejected, environment variables are not expanded.` |
 | 参数 | `pattern: string`（必填）；`path?: string`；`ignoreCase?: boolean`；`maxHits?: integer ≥ 1`（缺省 100）。没有 pi grep 的 `glob`、`literal`、`context`、`limit`：多给的参数由 core 的参数校验拒绝，工具不执行 |
 | 执行 | 经 `Retriever.search`（`retrieval.md`）；MVP 唯一实现是 grep（018 决定 9），边界、遍历与三态见 `retrieval.md` 第 2 节 |
-| 输出 | 每条命中一行 `<path>:<行号>: <内容>`（与 pi 相同）；`<path>` 在 `ToolRoots.write` 内时相对它，否则为绝对路径；有硬链接警告时每个文件一行 `[warning] …`（1.3），排在 `[partial]` 之后、命中之前 |
+| 输出 | 每条命中一行 `<path>:<行号>: <内容>`（与 pi 相同）；`<path>` 在 `ToolRoots.write` 内时相对它，否则为绝对路径；有命中文件带多个硬链接时一行 `[warning] <k> hit files have multiple hard links; another name may be outside the tool roots: <路径>, …`（`retrieval.md` 1），排在 `[partial]` 之后、命中之前 |
 | 成功 | 有命中：`complete`；没有命中：`complete`，文本 `No matches found`（与 pi 相同） |
-| partial | 首行 `[partial] <Retriever 的 missing>`：超过 `maxHits`、有行被截、有命中在根外被丢弃、部分文件无法读取（`retrieval.md` 2.3） |
-| 失败 | `failed`，文本为 `Retriever` 的 `missing`：grep 的 stderr 原文（正则非法、路径不存在）、越界拒绝（1.3）、`search aborted` |
+| partial | 首行 `[partial] <Retriever 的 missing>`：超过 `maxHits` 或 50KB、有行被截、有命中在根外被丢弃、部分文件无法读取（`retrieval.md` 2.3） |
+| 失败 | `failed`，文本为 `Retriever` 的 `missing`：grep 的 stderr 原文（正则非法、路径不存在）、越界拒绝（1.3）、`search aborted`、`search timed out after 300 s` |
 | 风险 | 低：只读 `ToolRoots.read` 内的文件 |
 | 重放 | `replay: "safe"` |
 
@@ -154,3 +154,4 @@
 | 2026-11-30 | 新增 read / edit / write（1.4–1.6）与路径边界（1.3）；`TOOL_NAMES` 改为 `read, edit, write, bash` | T24-4；#9、#10、#11、#18（作者 2026-11-30："都按建议"）；021 决定 3 | engine-runner、调用方拦截（新工具名）、T24-5、T24-S 评测 |
 | 2026-11-30 | 路径：`~` 开头与 `file:` URL 改为直接拒绝，`@` 开头按普通相对路径；`[partial]` 恒在首行，硬链接警告排其后；临时文件改名 `.fp-<8 位十六进制>`、重名重试；64MB 上限；系统错误统一为 `cannot resolve/open/write <path>: <错误码>`；写明 rename 的两条已知限制 | T24-4 返修 1；作者 2026-11-30："除以下两处外都按建议：1. 第 1 条：拒绝 `~` 和 `file://` 开头的路径；`@` 开头的路径按普通相对路径处理……2. 第 5 条临时文件：改为“固定前缀 + 随机后缀”的短名字……" | engine-runner、T24-S 评测 |
 | 2026-11-30 | 新增 search（1.7，经 `retrieval.md` 的 `Retriever`）；`TOOL_NAMES` 改为 `read, edit, write, bash, search` | T24-5；018 决定 9；#11、#18；021 决定 3 | engine-runner、调用方拦截（新工具名）、T24-S 评测 |
+| 2026-11-30 | search 返修 1：描述写明默认排除的目录与 50KB 上限；硬链接警告合成一行；超时（`retrieval.md` 变更记录） | 作者 2026-11-30："除以下三处外都按建议……" | engine-runner、T24-S 评测 |
