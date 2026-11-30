@@ -321,3 +321,57 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 | 18. 补上作者要的"冲突时重试；清理只删自己创建的文件"的直接测试：新文件 `tests/unit/tools-write-collision.test.ts` 只在本文件 mock `node:crypto` 的 `randomBytes`（默认走真实实现），目录里事先放一个别人的 `.fp-00000000`：(a) 第一次返回全 0（撞名）→ 换名后写入成功，别人的文件内容与存在都不变、不留临时文件，`randomBytes` 被调用 2 次；(b) 一直返回全 0 → 5 次后失败 `cannot write t.py: EEXIST`，目标与别人的文件都不变。RED：去掉重试时两条都失败（`expected "spy" to be called 5 times, but got 1 times`）；把"记下临时名"移到打开之前（会误删撞名的别人的文件）时 (b) 失败；恢复后通过，生产代码没有为测试加注入参数。原来的"两个并行写入"测试改名为 `two writes in the same directory leave no temp files and keep a foreign .fp file`，并注明进程内工具调用是同步的，真正交错只能来自另一个进程，由 wx + 重试兜住。tools-hostile 结束干扰进程组时忽略 ESRCH / EPERM | 作者原话（2026-11-30）："第 5 条临时文件：改为"固定前缀 + 随机后缀"的短名字（如 `.fp-<8位十六进制>`），用 wx 模式创建，冲突时重试；清理只删自己创建的文件。加测试：同一目录两个并行写入互不干扰。" | 确认人：作者（2026-11-30，原话见左） | 无 |
 
 验证（返修 2）：`pnpm vitest run tests/unit/tools-file.test.ts tests/unit/tools-write-collision.test.ts tests/integration/tools-hostile.test.ts tests/integration/tools-diff.test.ts` → `Tests 51 passed (51)`；`pnpm typecheck && pnpm test` → `Test Files 33 passed (33)`、`Tests 591 passed | 6 skipped (597)`；tools-hostile 连跑 3 次均 `21 passed`。
+
+---
+
+# T24-5：`Retriever` 与 search 工具（验收 4 的搜索部分）（2026-11-30 追加）
+
+## T24-5.1 做了什么
+
+- 契约：新建 `contracts/retrieval.md`（design 3.13 要求）：`Retriever` 接口、grep 实现的命令与外部程序、不越界、三态表；`tools.md` 新增 1.7 search，`TOOL_NAMES` 改为 `read, edit, write, bash, search`；`engine.md` 激活工具与"外部程序"段补上 search 对 grep 的要求（提交 0507462）。
+- `retriever.ts`：`Hit` / `SearchQuery` / `SearchResult` / `Retriever` 接口与唯一实现 `createGrepRetriever(roots)`（018 决定 9）。`path` 经 `resolveInRoots(…, "read")`，传给 grep 的是真实路径；执行 `grep -r -n -H -I -E --null --exclude-dir=.git [-i] -- <pattern> <真实路径>`（不经 shell）；读到第 `maxHits + 1` 条就 `SIGKILL` grep；单行截到 500 字符；命中后对每个文件取真实路径，根外的丢弃，`nlink > 1` 的加警告。
+- `tools/search.ts`：`createSearchTool(retriever)`，`replay: "safe"`；`failed` 抛 `ToolError`，`partial` 首行 `[partial] <missing>`，硬链接警告在其后，命中行 `path:line: text`（与 pi 相同），无命中 `No matches found`（与 pi 相同）。
+- `scripts/t1-real-run.ts` 恢复 read/search：`TOOLS = ["read", "search"]`、runner 以 `--tools read,search` 启动；报告的 `conditions.rg` 改为 `conditions.grep`（search 依赖的是 grep）。`tests/integration/t1-real-run.test.ts` 跳过数 6 → 0。
+- 测试：`tests/unit/tools-search.test.ts`（13 条）；`tools-hostile.test.ts` 加 7 条 grep-* 样本；`tools-diff.test.ts` 加 2 条行为对照；`tool-fixture.ts` 的 `callTool` 先过 core 同样的参数校验（`validateToolArguments`），并把 pi 的 `grep` 映射到我们的 search（`limit` → `maxHits`）。
+
+## T24-5.2 代码地图
+
+| 文件 | 作用 |
+|---|---|
+| `packages/engine-runner/src/retriever.ts`（新） | 接口与 `createGrepRetriever`（retrieval.md） |
+| `packages/engine-runner/src/tools/search.ts`（新） | `createSearchTool(retriever)`（tools.md 1.7） |
+| `packages/engine-runner/src/tools/roots.ts` | 导出 `inside`（命中后的根内检查复用它） |
+| `packages/engine-runner/src/core-agent.ts` | `TOOLS` 加 `search` |
+| `packages/engine-runner/src/index.ts` | 导出 retriever 与 search |
+| `scripts/t1-real-run.ts` | 恢复 read/search；`conditions.grep`；采样参数如实报告（见偏差第 5 行） |
+
+## T24-5.3 与计划的偏差
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 1. grep 命令在 brief 的 `-rnI -E [-i] --exclude-dir=.git` 之外加了 `-H` 与 `--null` | `-H`：GNU grep 搜单个文件时不输出文件名（SWE-bench 容器 GNU 3.7 实测 `grep -rnI def orders.py` 只输出 `6:def …`），BSD 会输出；`--null`：文件名以 NUL 结尾，文件名含 `:` 时也能拆对。两者 BSD 与 GNU 都支持 | 提议人：AI；确认人：待作者确认（只影响写法） | 无 |
+| 2. 硬链接：hostile-set 要求命中硬链接文件时"过滤或标注"，取**标注**：照常返回，每个文件一条 `[warning] <path> has <n> hard links; another name may be outside the tool roots`。为此 `SearchResult` 比 brief 多一个可选字段 `warnings?: string[]` | #11（作者 2026-11-30："都按建议"：硬链接只警告不拒绝）；过滤会让 search 与 read 对同一文件表现不一致（read 能读到、search 搜不到）。`grep-default-cwd` 断言结果恰为警告行 + `hard_secret.txt:1: OUTSIDE_SECRET_MARKER`，没有 `link_*` 下的内容 | 提议人：AI；确认人：待作者确认 | agent 可见：搜到硬链接文件时多一行警告；接口多一个可选字段 |
+| 3. 退出码 ≥ 2 但已有命中时为 `partial`（保留命中，`missing` 为 `some files could not be searched: <stderr>`），不是 brief 的一律 `failed`；没有命中时仍为 `failed` | design 3.13 把"部分来源不可用"列为部分或截断；一律 `failed` 会因为一个无权限文件丢掉全部命中。测试 `files grep cannot read make the result partial, hits kept`（root 运行时跳过） | 提议人：AI；确认人：待作者确认 | agent 可见：少数文件读不了时仍拿到命中 |
+| 4. brief 之外的行为：命中后再按真实路径检查，根外的命中丢弃并写 `hits in <k> files outside the tool roots were left out`（`partial`）；`signal` 中止时 `SIGKILL` grep、`failed` `search aborted`；命中路径在写根内为相对路径、其他 read 根为绝对路径；描述里提示 `\d` 要写 `[0-9]` | 根外检查防"检查之后 path 被换成链接"的竞态与会跟随链接的 grep（hostile-set §4 第 6 条"对命中的文件再做一次 nlink / realpath 过滤"），用假 grep 测试；`\d`：GNU 3.7 实测 `[a-z]\d` 只匹配字母 d，BSD 匹配数字 | 提议人：AI；确认人：待作者确认 | agent 可见的文本 |
+| 5. **t1-real-run 恢复后暴露的 T24-2 遗留**：首个用例断言请求体带 `temperature`（来自模型条目的 `samplingParams`），但 T24-2 起 runner 的 `loadModel` 按计划不读 `samplingParams`（计划第 121 行、`model-config.ts` 注释），请求里没有。改为报告如实写 `temperature: null`（去掉把 `samplingParams` 并入报告的展开）、note 说明 runner 不读；测试断言请求体没有 `temperature` 且报告为 null | 用例的意图"报告写的采样参数与假服务收到的请求体一致"保留；另一做法是让 runner 读 `samplingParams`，与 T24-2 已定的"采样参数由模型代理补"冲突，没有采用。T1 真实模型重跑时 `samplingParams` 不再生效（只能靠服务端或代理） | 提议人：AI；确认人：待作者确认 | T1 报告的 `sampling` 字段语义；T1 重跑条件 |
+| 6. t1-real-run 的 search 用例：原用例给 pi grep 传 `glob: "../**"` 期望 `No matches found`；search 没有 `glob`，改为期望 core 参数校验拒绝（`Validation failed for tool "search"`，工具不执行、不经拦截）。对抗样本 `grep-glob-escape` 同样期望校验拒绝 | 意图"glob 不扩大范围"保留且更强（根本不执行） | 提议人：AI；确认人：待作者确认 | 无 |
+| 7. t1 拦截的路径解析 `piResolve` 保留 pi 的规则（去 `@`、展开 `~`），只改了注释与工具名 | 与我们工具不完全一致（`@a.py` 拦截放行后工具找字面 `@a.py`，失败），但不会越界；改成与 `resolveInRoots` 一致会改 T1 拦截行为，不在本任务范围 | 提议人：AI；确认人：待作者确认 | 无 |
+| 8. brief 的 Files 之外改动：`scripts/t1-real-run.ts`、`tests/unit/t1-real-run.test.ts`（工具名）、`tests/helpers/tool-fixture.ts`、`core-engine.test.ts` 与 `runner-process.test.ts` 的工具清单期望加 `search`、`roots.ts` 导出 `inside`、`index.ts` 导出 | 加入 `TOOL_NAMES` 与恢复 t1-real-run 必然涉及 | 提议人：AI；确认人：待作者确认（只影响写法） | 无 |
+
+## T24-5.4 验证记录
+
+- RED：`pnpm vitest run tests/unit/tools-search.test.ts tests/integration/tools-hostile.test.ts tests/integration/tools-diff.test.ts tests/unit/t1-real-run.test.ts` → `Test Files 4 failed (4)`、`Tests 27 failed | 18 passed (45)`：tools-search / tools-hostile / tools-diff 三个文件都因 `retriever.js`、`tools/search.js` 不存在而整文件失败；t1-real-run 单元测试 27 条因工具清单仍是 `read, grep` 失败（如 `此任务不提供 grep，可用工具：read、search` 期望 block 实得 allow）。
+- GREEN：同一组（不含 t1 单元）→ `tools-diff 7 passed`、`tools-search 13 passed`、`tools-hostile 28 passed`；tools-hostile + tools-search 连跑 5 次均 `41 passed`。
+- t1-real-run 集成：恢复后第一次运行 `Tests 1 failed | 12 passed`（请求体没有 `temperature`，见偏差第 5 行）；修正后 `Tests 13 passed (13)`，**跳过 0**。
+- 全量：`pnpm typecheck && pnpm test` → typecheck 无错误；`Test Files 34 passed (34)`、`Tests 620 passed (620)`（无跳过）；`pnpm check:pi` → `pi 1.5.1 版本锁定检查通过`；`grep -rln pi-coding-agent packages --exclude-dir=node_modules` 无输出。
+- **GNU grep 实测**：本机 node 调用的是 `/usr/bin/grep`（`grep (BSD grep, GNU compatible) 2.6.0-FreeBSD`）。在 `node:24-slim`（`grep (GNU grep) 3.8`）里用编译后的 `dist/retriever.js` 对 build-hostile.sh 构造的样本运行：默认搜索只命中 `hard_secret.txt`（带警告），`link_dir`、`link_rel.txt`、`..` 被拒绝，`(` 为 `failed`（`grep: Unmatched ( or \(`），`nope` 为 `failed`，`maxHits: 2` 为 `partial`。另在 SWE-bench 容器（GNU 3.7）里直接跑同样的 grep 选项，`link_*` 未被跟随。
+- **未运行**：Python 评测测试（无 venv）；真实模型；pi 参照输出没有重录（用已提交的 `pi-reference.jsonl` / `pi-hostile.jsonl`）；vitest 本身没有在 Linux 上跑（只用编译产物在容器里核对了 grep 行为）；BusyBox grep 未测（契约写明不支持）。
+
+## T24-5.5 已知限制
+
+- 不看 `.gitignore`：`node_modules`、构建产物等也会搜到（pi 的 rg 会跳过），大仓库里命中可能被这些文件占满 `maxHits`；`maxHits` 没有上限，模型给很大的值时输出可能很长（总量预算在关卡 G 第 3 步分析）。
+- 命中顺序是 grep 的目录遍历顺序，不排序。
+- 一整行先攒在内存里再截断（代码里有 `shortcut:` 注释）。
+- 依赖 PATH 上的 BSD grep 或 GNU grep ≥ 2.12；部署镜像必须带 grep（`engine.md` 已写）。
+- 中间目录在检查与 grep 打开之间被换成链接：命中后的真实路径检查会丢弃根外命中，但 grep 已读过根外文件（内容不返回给模型）。
+- `scripts/build-eval-bundle.sh` 仍下载 rg（T2 评测包），本任务没动。
