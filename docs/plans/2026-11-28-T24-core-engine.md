@@ -163,18 +163,20 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 - `createReadTool(roots)`，参数 `{ path; offset?: number /*1 起*/; limit?: number }`；`createEditTool(roots)`，参数 `{ path; oldText; newText }`；`createWriteTool(roots)`，参数 `{ path; content }`。read `replay: "safe"`，edit/write `"never"`。参数 schema 写成普通 JSON Schema（pi-ai `Tool.parameters` 就是 JSON Schema，types.d.ts:542）。
 - `resolveInRoots`：相对路径按 `roots.write` 解析；解开符号链接（含中间目录）后必须落在某个 `roots.read`（读）或 `roots.write`（写）内；不展开 `@`、`~`、`file://`（#10）；`nlink > 1` 的文件在结果首行警告（#11）。
 
-- [ ] **Step 1：写失败测试**：
+- [x] **Step 1：写失败测试**：
   - read：`returns numbered lines`（`     3\t<内容>`）；`offset and limit select a range`；`reports partial when file exceeds limit`（默认 2000 行或 50KB 先到为准，与 pi 相同；首行 `[partial] showing lines 1-2000 of N; continue with offset=2001`；N 按实际行数，不复制 pi 对末尾换行多算一行的偏差）；`truncates lines longer than 2000 chars and says so`；`throws on missing file / directory / binary file`
   - edit（#9 只精确匹配）：`replaces a unique match`；`zero matches leaves file unchanged and says 0 matches`；`two matches leaves file byte-identical and says 2 matches`；`empty oldText is rejected`
   - write：`creates file and parent dirs, says created`；`overwriting says overwrote existing file (<旧字节数> bytes)`；`writing into a read-only root is rejected`（019）
   - 对抗样本：按 `scripts/t24-analysis/build-hostile.sh` 在临时目录构造，对 `tests/fixtures/tool-diff/hostile-inputs.jsonl` 的每一条断言 hostile-set.md 第 3 节的"应有结果"（拒绝并说明原因，或硬链接警告）
   - 少量行为对照（021 决定 3，只留对抗样本之外的少数几条）：从 `tests/fixtures/tool-diff/diff-inputs.jsonl` 选 read 截断、edit 零次/多次匹配、write 覆盖各 1–2 条，与 `pi-reference.jsonl` 比较；差异记入测试文件的 `EXPECTED_DIFFS`（"有意不同 → # 决定"）
   - 工具细节（read 默认行数与截断方式、search 单行长度）按 T2 现有轨迹定（021 决定 3），不为此跑评测；开工时用 T2 轨迹核对一次现值（2000 行 / 50KB、500 字符，沿用 pi）
-- [ ] **Step 2：运行确认失败** → FAIL。
-- [ ] **Step 3：先改契约，再实现**。
-- [ ] **Step 4：运行确认通过** → PASS；`pnpm typecheck && pnpm test`。
+- [x] **Step 2：运行确认失败** → FAIL。
+- [x] **Step 3：先改契约，再实现**。
+- [x] **Step 4：运行确认通过** → PASS；`pnpm typecheck && pnpm test`。
 - ~~Step 5：变异测试~~（021 决定 3 删除）
-- [ ] **Step 6：提交** `feat(step24): read/edit/write 工具、路径边界与对抗样本测试`。
+- [x] **Step 6：提交** `feat(step24): read/edit/write 工具、路径边界与对抗样本测试`。
+
+**执行记录（2026-11-30）**：提交 43a7d9b、21ca9aa（契约）、4516c47（实现与测试）、e00f11b（实现说明）；返修两轮：7bea505、6fc05a3、f35c576（拒绝 `~` 与 `file:`、`@` 按普通相对路径；`[partial]` 恒在首行；`.fp-<8位十六进制>` 临时文件 wx 创建、撞名重试、只删自己的；64MB 上限；系统错误改契约文本；测试精简）→ 555d83a、a23201c（撞名重试测试）。`pnpm typecheck && pnpm test` → 33 个文件、591 个测试通过、6 个跳过（t1-real-run 中等 T24-5 的用例）；`pnpm check:pi` 通过；`grep -rn "pi-coding-agent" packages/`（排除 node_modules）无输出；tools-hostile 连跑 5 次通过；去掉 O_NOFOLLOW 的变异检查能抓到泄漏。未运行：Python 评测测试、真实模型。规格+质量审查、ponytail-review、两轮修补复审均通过。偏差见 `docs/reviews/step24-core-engine.md` T24-4 节（作者已确认）。edit 参数格式维持 `{path, oldText, newText}`，出错率在 T24-S 统计。作者同意勾选（2026-11-30："T24-4 同意，勾掉，开 T24-5"）。
 
 ### T24-5：`Retriever` 与 search 工具（验收 4 的搜索部分）
 
