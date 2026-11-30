@@ -428,3 +428,19 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - GREEN：`pnpm vitest run tests/unit/t1-real-run.test.ts tests/integration/t1-real-run.test.ts` → `Tests 58 passed (58)`；search、hostile、diff → `52 passed`；tools-hostile 连跑 3 次均 `28 passed`；跑完没有残留的 `model-proxy.mjs` 进程。
 - 全量：`pnpm typecheck` 无错误；`pnpm test` → `Tests 624 passed (624)`，无跳过；`pnpm check:pi` 通过。
 - 未运行：真实百炼请求（需要 key 与花费，T24-10 人工核对时跑）；Python 评测测试（`FP_PROXY_HOST` 缺省不变，评测框架行为不受影响，未实际跑）。
+
+## T24-5.8 返修 3（2026-11-30 追加）
+
+作者原话（2026-11-30）："都按建议"。
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 19.（确认第 15 行）`eval/runtime/model-proxy.mjs` 加 `FP_PROXY_HOST`，缺省仍为 `0.0.0.0`（评测框架容器内不变），T1 脚本设为 `127.0.0.1` | 按建议 | 确认人：作者，作者原话："都按建议"（2026-11-30） | 无 |
+| 20.（确认第 18 行）50KB 上限只算命中行；硬链接警告单数 `1 hit file has`、复数 `<k> hit files have` | 按建议 | 确认人：作者，作者原话："都按建议"（2026-11-30） | 无 |
+| 21.（更正第 14 行）第 14 行"key 只放进代理进程的环境"在返修 2 时说过头了：runner 子进程当时仍继承 `DASHSCOPE_API_KEY`。自提交 7c83ecc 起，`runnerEnv` 去掉名字像密钥的变量（`/KEY\|TOKEN\|SECRET\|PASSWORD\|CREDENTIAL/i`，与 bash 工具同一规则），runner 只经代理访问模型，真实 key 只在代理进程里 | 复审意见；测试 `runner 的环境不带密钥变量`（去掉过滤时报 `expected 'sk-should-not-reach-runner' to be undefined`） | 提议人：复审；确认人：作者，作者原话："都按建议"（2026-11-30） | 无 |
+| 22. `startProxy` 先建临时目录再启动代理；启动之后的任何失败（没有就绪、15 秒内没有就绪、写临时配置出错）都先 `SIGKILL` 代理、等它退出、删临时目录再抛错。为测试给 `startProxy` 加了可选参数 `{ script, timeoutMs }`（缺省为真实代理与 15 秒）并导出 | 复审意见：原来写临时文件出错时持有真实 key 的代理会留下来，等待就绪也没有时限。测试 `代理在时限内没有就绪…`：用一个永不就绪的脚本、时限 300 ms，断言报错、`pgrep -f` 找不到该进程、没有残留的 `fp-t1p-` 目录（去掉 catch 里的结束代理时报 `expected '67540\n' to be ''`）。"写临时配置出错"走同一个 catch，没有单独的测试（无法在不加注入点的情况下让 `writeFileSync` 失败） | 提议人：复审；确认人：作者，作者原话："都按建议"（2026-11-30） | 无 |
+
+验证（返修 3）：
+- RED：新测试对旧脚本 → 2 failed（`runnerEnv` / `startProxy` 未导出）；另做变异检查（去掉环境过滤、去掉 catch 里的结束代理）→ 2 failed，断言文本见上；恢复后 47 passed。
+- GREEN：`pnpm vitest run tests/unit/t1-real-run.test.ts tests/integration/t1-real-run.test.ts tests/unit/model-proxy.test.ts` → `Test Files 3 passed (3)`、`Tests 71 passed (71)`；`pnpm typecheck` 无错误；`pnpm test` → `Tests 626 passed (626)`；跑完 `pgrep -fl "model-proxy|hang-proxy"` 无输出（退出码 1）。
+- 未运行：真实模型。
