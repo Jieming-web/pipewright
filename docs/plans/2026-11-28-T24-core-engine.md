@@ -144,12 +144,14 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 - 送达记账（steer-state-machine.md 3.3，约 15 行）：runner 自己维护 running 标志（不用 `isStreaming`）；订阅 `message_end`，按对象引用认出 steer 消息，之后某条助手回复正常结束即记为已送达；`await prompt()` 返回时把仍在队列的记"未送达"、已写入记录但未获回应的单列一类，然后 `clearSteeringQueue()`；终止事件之前发一条进度事件 `steer.undelivered{texts: string[], reason: "queued" | "no_response"}`（#6：不自动 `continue()`）。
 - `EngineClient.steer(text: string): void`。
 
-- [ ] **Step 1：写失败测试**：schema（`steer` 合法 / 空 text 非法；`steer.undelivered` 形状）；`core-steer-runner.test.ts`（真实 runner 子进程 + fake server，经 `EngineClient`）：工具执行中插话 → 下一个请求含它；同一工具执行期间连发多条（如 3 条）→ 下一个请求里是同样条数的独立用户消息、顺序与发送顺序一致、不拼接（#8 作者补充）；idle 时插话 → `not_running`；~~在最后一轮模型回复期间插话（fake server 延迟第 2 轮响应）→ 终止前收到 `steer.undelivered` 且不出现在任何请求中~~（2026-11-29 修订：与 steer-state-machine.md 第 2 节 Streaming 行及探针 B 矛盾——纯文本最后一轮期间插话，core 会多跑一轮并送达）；A1：fake server 延迟第 2 轮后返回不可重试的 400 → `run.failed` 之前收到 `steer.undelivered{reason:"queued"}`，且插话不在任何请求中；A2：最后一轮文本回复期间插话 → core 多跑一轮，第 3 个请求里恰好有它一次，没有 `steer.undelivered`；A3：第 2 轮挂起时插话后取消 → `run.cancelled` 之前收到 `steer.undelivered{reason:"queued"}`；同时出现 queued 与 no_response 两条事件的用例中，断言两者 `texts` 无交集、并集等于全部未送达插话；重试：`model-request-retry.test.ts` 增加 `does not retry 400`（A1 的前提）；`core-context-files.test.ts`（`tests/fixtures/hostile-repo`：请求体系统提示词只含 `contextFiles` 的内容、不含仓库里的 `AGENTS.md`；`.pi/extensions/` 的标记文件没有生成；snapshot 哈希与传入内容一致、被篡改的分支 `AGENTS.md` 不出现）。
-- [ ] **Step 2：运行确认失败** → FAIL。
-- [ ] **Step 3：先改契约，再实现**。
-- [ ] **Step 4：写 `tests/T1-regression.md`**：逐条列 T1 第 1–11 条 → 对应测试文件与用例名；第 3、4 条（真实模型）标"人工，T24-10"；第 9 条（MCP）指向 T24-7。
-- [ ] **Step 5：运行确认通过**：`pnpm typecheck && pnpm test` → PASS。
-- [ ] **Step 6：提交** `feat(step24): steer 消息、送达记账与 T1 回归用例`。
+- [x] **Step 1：写失败测试**：schema（`steer` 合法 / 空 text 非法；`steer.undelivered` 形状）；`core-steer-runner.test.ts`（真实 runner 子进程 + fake server，经 `EngineClient`）：工具执行中插话 → 下一个请求含它；同一工具执行期间连发多条（如 3 条）→ 下一个请求里是同样条数的独立用户消息、顺序与发送顺序一致、不拼接（#8 作者补充）；idle 时插话 → `not_running`；~~在最后一轮模型回复期间插话（fake server 延迟第 2 轮响应）→ 终止前收到 `steer.undelivered` 且不出现在任何请求中~~（2026-11-29 修订：与 steer-state-machine.md 第 2 节 Streaming 行及探针 B 矛盾——纯文本最后一轮期间插话，core 会多跑一轮并送达）；A1：fake server 延迟第 2 轮后返回不可重试的 400 → `run.failed` 之前收到 `steer.undelivered{reason:"queued"}`，且插话不在任何请求中；A2：最后一轮文本回复期间插话 → core 多跑一轮，第 3 个请求里恰好有它一次，没有 `steer.undelivered`；A3：第 2 轮挂起时插话后取消 → `run.cancelled` 之前收到 `steer.undelivered{reason:"queued"}`；同时出现 queued 与 no_response 两条事件的用例中，断言两者 `texts` 无交集、并集等于全部未送达插话；重试：`model-request-retry.test.ts` 增加 `does not retry 400`（A1 的前提）；`core-context-files.test.ts`（`tests/fixtures/hostile-repo`：请求体系统提示词只含 `contextFiles` 的内容、不含仓库里的 `AGENTS.md`；`.pi/extensions/` 的标记文件没有生成；snapshot 哈希与传入内容一致、被篡改的分支 `AGENTS.md` 不出现）。
+- [x] **Step 2：运行确认失败** → FAIL。
+- [x] **Step 3：先改契约，再实现**。
+- [x] **Step 4：写 `tests/T1-regression.md`**：逐条列 T1 第 1–11 条 → 对应测试文件与用例名；第 3、4 条（真实模型）标"人工，T24-10"；第 9 条（MCP）指向 T24-7。
+- [x] **Step 5：运行确认通过**：`pnpm typecheck && pnpm test` → PASS。
+- [x] **Step 6：提交** `feat(step24): steer 消息、送达记账与 T1 回归用例`。
+
+**执行记录（2026-11-30）**：提交 81c7be6（契约：steer、not_running、送达三分类、steer.undelivered）、5869d69（实现与测试）；返修一轮 68929c7、3253bd0（偏差确认、A1/A2 改确定性屏障、记账合并为一张表、run.started 前开始接受插话等）。`pnpm typecheck && pnpm test` → 29 个文件、541 个测试通过、6 个跳过（t1-real-run 中等 T24-4/T24-5 的用例）；`pnpm check:pi` 通过；core-steer-runner 连跑 5 次通过。性质测试按送达三分类改写不变量（numRuns 300、seed 20261129 不变）。未运行：Python 评测测试、真实模型。规格+质量审查、ponytail-review、修补复审均通过。偏差见 `docs/reviews/step24-core-engine.md` T24-3 节（第 4–7、9、10 行作者已确认，见第 11 行）。作者同意勾选（2026-11-30："T24-3 同意，勾掉，开 T24-4"）。
 
 ### T24-4：文件工具 read / edit / write（验收 4 的文件部分）
 
