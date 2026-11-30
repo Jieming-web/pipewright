@@ -245,6 +245,7 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 5. **同一次服务器会话**：探针、基线、噪声底都用"core + 全套工具、不压缩"（探针只给 bash、read、search），在同一次会话里跑。
 
 - [ ] **Step 0（2026-11-30 提前，#13）**：新建 `eval/configs/qwen3.6-core-tools.yaml`（见 Files）；`eval/tests/test_run_task.py:29` 改 1 行指向它；`PYTHONPATH=eval eval/.venv/bin/python -m pytest eval/tests` 全绿（现为 245 通过、12 失败，12 个都是 runner 拒绝 pi 时代工具名 grep/find/ls）后才做后面各步。同时核对（只读，不改代码；有缺口停下报告）：评测记录能否区分基础设施错误（超时、取消未生效、进程未清理）与 agent 未解题；每次运行的事件日志是否带时间戳并保存（作者 2026-11-30："服务器上跑的是评测，不跑 vitest。服务器上的证据靠评测运行本身"）。
+  另：在 Linux Docker 容器里重跑"子进程刚启动即杀整个组 ×500"的探针（T24-5b 返修 2 在 macOS 上 500 次 0 次 ESRCH，Linux 只按 libuv 机制推断），补上 Linux 实测（作者 2026-11-30："T24-S 第 0 步时，在 Linux Docker 容器里重跑'子进程刚启动即杀整个组 ×500'的测试，补上 Linux 实测。"）。
 - [ ] **Step 1：写失败测试**：`grade: false` 时 `run_one` 不调用 `grade` 但写出 `patch.diff`（`test_run_task.py`，用现有的假评分替身）；配置缺省 `grade` 时为 `true`（旧配置照常判分）；打分：`test_answer_status_valid_invalid_none`（合法 JSON → `valid`；有回复但无 JSON、`functions` 为字符串 → `invalid_format`；`tool_budget` 截断 → `no_answer`）；`test_modified_flag_from_patch`（`patch.diff` 非空 → `modified: true`，且不影响 `valid` 回答的打分）；汇总行分别列出 valid / invalid_format / no_answer / modified 的题数。
 - [ ] **Step 2：运行确认失败** → FAIL。
 - [ ] **Step 3：实现**；`score_run` 改为在 `failure_type ∈ {none, empty_patch}`（正常结束）时解析回答，其余记 `no_answer`。
