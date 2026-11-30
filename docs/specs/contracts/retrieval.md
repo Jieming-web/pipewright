@@ -26,7 +26,7 @@ interface Retriever { search(query: SearchQuery, signal?: AbortSignal): Promise<
 | `Hit.text` | 命中行的内容；超过 500 字符时只留前 500 字符并接 ` [line cut: <总字符数> chars]` |
 | `status` | `complete`：全部命中都在 `hits` 里（含 0 条）；`partial`：缺了一部分，`missing` 写明缺了什么；`failed`：搜索没有完成，`hits` 为空，`missing` 写明原因 |
 | `missing` | `partial` 时为以 `; ` 连接的说明（见 2.3）；`failed` 时为失败原因 |
-| `warning` | 有命中文件 `nlink > 1` 时为一行 `[warning] <k> hit files have multiple hard links; another name may be outside the tool roots: <路径>, …`（最多列 5 个路径，更多时以 `, …` 结尾）；没有时省略 |
+| `warning` | 有命中文件 `nlink > 1` 时为一行 `[warning] <k> hit files have multiple hard links; another name may be outside the tool roots: <路径>, …`（`<k>` 为 1 时写 `1 hit file has`）（最多列 5 个路径，更多时以 `, …` 结尾）；没有时省略 |
 
 `Retriever.search` 不抛出：预期内的失败都以 `status: "failed"` 返回。
 
@@ -54,7 +54,7 @@ interface Retriever { search(query: SearchQuery, signal?: AbortSignal): Promise<
 | grep 退出码 0，命中不超过 `maxHits` | `complete` | — |
 | grep 退出码 1（无命中） | `complete`，`hits` 为空 | — |
 | 命中超过 `maxHits`（读到第 `maxHits + 1` 条即结束 grep） | `partial`，只留前 `maxHits` 条 | `showing the first <n> matches; more exist. Narrow the pattern or path, or raise maxHits`（`<n>` 为返回的命中数） |
-| 输出到 50KB（51200 字节，与 read 相同；每条按 `<grep 给的真实路径>:<行号>: <截断后的内容>` 加换行计）时还有命中 | `partial`，只留放得下的命中，结束 grep | `showing the first <n> matches (50KB limit); more exist. Narrow the pattern or path` |
+| 输出到 50KB（51200 字节，与 read 相同；每条按 `<grep 给的真实路径>:<行号>: <截断后的内容>` 加换行计，只算命中行，不含 ` [line cut: …]` 后缀与 `[partial]` / `[warning]` 行）时还有命中 | `partial`，只留放得下的命中，结束 grep | `showing the first <n> matches (50KB limit); more exist. Narrow the pattern or path` |
 | 有行超过 500 字符 | `partial` | `<k> lines longer than 500 chars were cut; use read to see them in full` |
 | 有命中文件的真实路径在 read 根外 | `partial`，这些命中丢弃 | `<k> hits outside the tool roots were left out`（`<k>` 为丢弃的命中条数；作者 2026-11-30 要求计数说明，工具文本统一用英文） |
 | 退出码 ≥ 2 且已有命中（部分文件无法读取等） | `partial`，保留已有命中 | `some files could not be searched: <grep 的 stderr>` |
@@ -94,3 +94,4 @@ await retriever.search({ pattern: "(" })
 |---|---|---|---|
 | 2026-11-30 | 初版：`Retriever` 接口与 grep 实现 | T24-5；018 决定 9；#10、#11、#18；021 决定 3 | search 工具（`tools.md` 1.7）、T24-S 评测 |
 | 2026-11-30 | 返修 1：默认排除 `node_modules` 等 8 个目录名（`path` 指向它们时照常搜索）；`-D skip`；50KB 输出上限；300 秒超时；stderr 截到 1000 字符；根外丢弃按命中条数说明；硬链接警告合成一行（`warning`）；2.2 写明命中后检查不防竞态 | 作者 2026-11-30："除以下三处外都按建议……" | search 工具、T24-S 评测 |
+| 2026-11-30 | 返修 2：硬链接警告单数写 `1 hit file has`；写明 50KB 只算命中行 | T24-5 返修 2（复审小问题） | search 工具 |
