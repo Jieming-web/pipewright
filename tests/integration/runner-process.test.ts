@@ -464,13 +464,13 @@ describe.sequential("runner 进程：清理失败与超时（故障注入）", (
       const tool = await toolRunning();
       const t0 = performance.now();
       r.runner.cancel();
-      expect(await client.waitForEnd()).toMatchObject({ type: "run.failed", reason: expect.stringMatching(/cleanup failed: timed out after 5000 ms/) });
+      expect(await client.waitForEnd()).toMatchObject({ type: "run.failed", reason: expect.stringContaining(`cleanup failed: timed out after ${CLEANUP_LIMIT_MS} ms`) });
       // 清理顺序是 session.abort/dispose 在前、关闭录制在后：工具在录制卡住之前就被 pi 结束，与启动者无关（组强杀也够不到工具组）
       await toolGone(tool);
       // 启动者的停止时限（engine.md 进程退出，默认 10 秒，从发出取消起算）：到时未退出就强杀 runner 的整个进程组，按非零退出处理
       const stopped = await r.runner.stop();
       expect(stopped.forced || stopped.code === 1).toBe(true); // 卡在退出（强杀）或自行以 1 退出
-      // 外部计时：从取消起算约 STOP_TIMEOUT_MS；若从终止事件（取消后至少 CLEANUP_LIMIT_MS 才到）或更晚的 stop() 起算，则不少于 STOP_TIMEOUT_MS + CLEANUP_LIMIT_MS。取中点，两侧各留 CLEANUP_LIMIT_MS / 2
+      // 外部计时：若从终止事件（取消后至少 CLEANUP_LIMIT_MS 才到）或更晚的 stop() 起算，强杀不早于 STOP_TIMEOUT_MS + CLEANUP_LIMIT_MS，上限取到它的中点
       expect(stopped.at - t0).toBeLessThan(STOP_TIMEOUT_MS + CLEANUP_LIMIT_MS / 2);
       expect(groupAlive(groups[0]!)).toBe(false);
     } finally {

@@ -6,6 +6,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { groupAlive } from "../../packages/engine-client/src/index.js";
 import { callTool, fsChanges, readJsonl, snapshot, subst, toOurArgs } from "../helpers/tool-fixture.js";
 
 const BUILD = resolve("scripts/t24-analysis/build-hostile.sh");
@@ -115,6 +116,8 @@ describe("对抗样本：文件工具不越界（hostile-set.md 第 3 节）", (
           if (!["ESRCH", "EPERM"].includes((e as NodeJS.ErrnoException).code!)) throw e; // 组已结束（macOS 上只剩僵尸进程时为 EPERM）
         }
         await exited;
+        // bash 已回收不代表组里的 ln/mv 已死：它们会先做完手头的 symlink/rename，等整个组消失再让 afterEach 删目录
+        while (groupAlive(racer.pid!)) await new Promise((r) => setTimeout(r, 5));
       }
     }
     expect(tally.leaked).toBe(0);
