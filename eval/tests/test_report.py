@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import ARCH, REPO
+from conftest import ARCH, REPO, XFAIL_T24_13
 from forgepilot_eval import __main__ as cli
 from forgepilot_eval import sandbox
 from forgepilot_eval.config import load_config
@@ -438,6 +438,7 @@ def test_resume_refused_when_run_json_differs_or_missing(env, capsys, key):
 
 @pytest.mark.docker
 @pytest.mark.swebench
+@XFAIL_T24_13
 def test_end_to_end_smoke_with_fake_model(docker, bundle, fake_js, tmp_path):  # noqa: F811
     run = f"t13-{uuid.uuid4().hex[:8]}"
     fake_dir = tmp_path / "fake"

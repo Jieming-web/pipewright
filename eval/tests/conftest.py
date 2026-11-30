@@ -9,6 +9,12 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 
+# eval/configs/qwen3.6.yaml 仍是 pi 工具名，T24 之后的 runner 拒绝 --tools；修好后 strict 会让这些用例报 XPASS，提醒去掉标记
+XFAIL_T24_13 = pytest.mark.xfail(
+    strict=True,
+    reason="T24 待决事项 #13：qwen3.6.yaml 的 tools 仍为 pi 工具名（grep/find/ls），runner 拒绝；T24-S 改用 core 版配置后去掉",
+)
+
 ARCH = {"x86_64": "linux-x64", "amd64": "linux-x64", "aarch64": "linux-arm64", "arm64": "linux-arm64"}[
     platform.machine().lower()
 ]
