@@ -7,7 +7,8 @@ import type { Model } from "@earendil-works/pi-ai";
  * reasoning：先以 delta.reasoning_content 发出的思考增量（百炼 qwen 思考模式的形状，pi 1.5.1 openai-completions 解析为 thinking 内容项）。
  */
 export type ScriptedTurn =
-  | { kind: "text"; chunks: string[]; reasoning?: string[]; chunkDelayMs?: number }
+  /** gate：最后一个文本块等它 resolve 后才发出（确定地让插话落在这次流式回复期间） */
+  | { kind: "text"; chunks: string[]; reasoning?: string[]; chunkDelayMs?: number; gate?: Promise<void> }
   /** 发出文本块后直接销毁连接：没有 finish 块、usage 和 [DONE]，用于“说到一半断开”（0B.2 stream-drop） */
   | { kind: "drop"; chunks: string[]; chunkDelayMs?: number }
   | {
@@ -20,8 +21,8 @@ export type ScriptedTurn =
       style?: "split" | "whole";
       chunkDelayMs?: number;
     }
-  /** delayMs：收到请求后等这么久再回错误（T24-3 A1：让插话落在这次请求进行中） */
-  | { kind: "error"; status: number; body?: unknown; delayMs?: number }
+  /** gate：收到请求后等它 resolve 才回错误（确定地让插话落在这次请求进行中） */
+  | { kind: "error"; status: number; body?: unknown; gate?: Promise<void> }
   /** 不回应，直到客户端中止（记入 aborted）或服务关闭：确定地观察“取消前已发出的请求被中止” */
   | { kind: "hang" };
 
@@ -54,6 +55,9 @@ export async function startFakeOpenAIServer(turns: ScriptedTurn[], host = "127.0
       signal.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true });
     });
 
+  const waitGate = (gate: Promise<void> | undefined, signal: AbortSignal) =>
+    gate && Promise.race([gate, new Promise<void>((done) => (signal.aborted ? done() : signal.addEventListener("abort", () => done(), { once: true })))]);
+
   const sendJson = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -82,7 +86,7 @@ export async function startFakeOpenAIServer(turns: ScriptedTurn[], host = "127.0
           return sendJson(res, 500, { error: { message: msg } });
         }
         if (turn.kind === "error") {
-          await sleep(turn.delayMs ?? 0, gone.signal);
+          await waitGate(turn.gate, gone.signal);
           return sendJson(res, turn.status, turn.body ?? { error: { message: "scripted error" } });
         }
         if (turn.kind === "hang") {
@@ -117,6 +121,7 @@ export async function startFakeOpenAIServer(turns: ScriptedTurn[], host = "127.0
       finish = "stop";
       for (const [i, c] of turn.chunks.entries()) {
         if (i) await sleep(delay, signal);
+        if (turn.kind === "text" && i === turn.chunks.length - 1) await waitGate(turn.gate, signal);
         send(choice(i || reasoning.length ? { content: c } : { role: "assistant", content: c }));
       }
       // 空写的回调在前面的块交出后才触发；直接 destroy 会丢掉 cork 缓冲里的块

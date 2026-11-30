@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SequencedEvent } from "../../packages/engine-protocol/src/index.js";
-import { launchRunner, messages, task, userTexts } from "../helpers/runner-harness.js";
+import { barrier, launchRunner, messages, task, userTexts } from "../helpers/runner-harness.js";
 
 // T24-3：插话经协议（steer 消息）进入真实 runner 子进程；三分类见 engine.md「插话」与 steer-state-machine.md 3.3（2026-11-29 修订）
 const T = 60_000;
@@ -15,6 +15,7 @@ function beforeTerminal(events: SequencedEvent[]) {
 }
 const tool = { kind: "toolCall" as const, name: "bash", args: { command: "true" }, id: "c1" };
 const inAny = (reqs: unknown[], t: string) => reqs.some((r) => userTexts(r).includes(t));
+const gate = () => { let open!: () => void; const p = new Promise<void>((r) => (open = r)); return { p, open }; };
 
 describe.sequential("插话经协议进入 runner", () => {
   it("工具执行中连发 3 条：下一个请求里是 3 条独立用户消息，紧跟工具结果，顺序与发送顺序一致、不拼接；已送达不报告", async () => {
@@ -45,11 +46,14 @@ describe.sequential("插话经协议进入 runner", () => {
   }, T);
 
   it("A1：第 2 轮请求进行中插话，随后该请求得到不可重试的 400 → run.failed 之前收到 steer.undelivered{queued}，插话不在任何请求中", async () => {
-    const { s, client, events } = await launchRunner([tool, { kind: "error", status: 400, delayMs: 1500 }]);
+    const g = gate();
+    const { s, client, events, errors } = await launchRunner([tool, { kind: "error", status: 400, gate: g.p }]);
     client.onIntercept(allow);
     await client.start(task());
     await vi.waitFor(() => expect(s.requests).toHaveLength(2), { timeout: 8000, interval: 10 });
-    client.steer("LATE"); // 1.5 秒内到达 runner；400 让 core 硬退出、不再取队列（V2）
+    client.steer("LATE");
+    await barrier(client, errors); // runner 已把 LATE 交给 core，第 2 个请求还挂着
+    g.open(); // 400 让 core 硬退出、不再取队列（V2）
     expect(await client.waitForEnd()).toMatchObject({ type: "run.failed" });
     expect(undelivered(events)).toMatchObject([{ texts: ["LATE"], reason: "queued" }]);
     beforeTerminal(events);
@@ -58,13 +62,18 @@ describe.sequential("插话经协议进入 runner", () => {
   }, T);
 
   it("A2：最后一轮文本回复期间插话 → core 多跑一轮，第 3 个请求里恰好有它一次，没有未送达报告", async () => {
-    const { s, client, events } = await launchRunner([tool, { kind: "text", chunks: ["a", "b", "c"], chunkDelayMs: 1000 }, { kind: "text", chunks: ["after"] }]);
+    const g = gate();
+    const { s, client, events, errors } = await launchRunner([tool, { kind: "text", chunks: ["a", "b", "c"], gate: g.p }, { kind: "text", chunks: ["after"] }]);
     client.onIntercept(allow);
     let sent = false;
     client.onEvent((e) => {
       events.push(e);
-      // 第 2 轮第一个文本块：后两块还要 2 秒才到，插话落在这次流式回复期间
-      if (e.type === "text.delta" && !sent) { sent = true; client.steer("MID"); }
+      // 第 2 轮第一个文本块：最后一块要等 gate，插话落在这次流式回复期间
+      if (e.type === "text.delta" && !sent) {
+        sent = true;
+        client.steer("MID");
+        void barrier(client, errors).then(g.open);
+      }
     });
     await client.start(task());
     expect(await client.waitForEnd()).toMatchObject({ type: "run.settled" });

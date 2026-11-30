@@ -11,19 +11,18 @@ export type SteerStatus = "ok" | "not_running" | "run_finished";
 export function createSteerLedger() {
   let agent: Agent | undefined;
   let state: "idle" | "running" | "finished" = "idle";
-  const pending = new Set<AgentMessage>(); // 已交给 core、还没送达
-  const sent = new Set<AgentMessage>(); // pending 中进入过请求的
+  const pending = new Map<AgentMessage, boolean>(); // 已交给 core、还没送达 → 是否进入过请求
 
   return {
     /** 包在重试层外面：重试算同一次请求 */
     wrap: (streamFn: StreamFn): StreamFn => async (model, context, options) => {
-      const inRequest = [...pending].filter((m) => context.messages.includes(m as never));
-      for (const m of inRequest) sent.add(m);
+      const inRequest = [...pending.keys()].filter((m) => context.messages.includes(m as never));
+      for (const m of inRequest) pending.set(m, true);
       const stream = await streamFn(model, context, options);
       // 先于 core 对同一个 result() 的等待注册，prompt 返回前一定已记账
       void stream.result().then((r) => {
         if (r.stopReason === "error" || r.stopReason === "aborted") return;
-        for (const m of inRequest) pending.delete(m), sent.delete(m);
+        for (const m of inRequest) pending.delete(m);
       });
       return stream;
     },
@@ -35,7 +34,7 @@ export function createSteerLedger() {
     steer(text: string): SteerStatus {
       if (state !== "running") return state === "idle" ? "not_running" : "run_finished";
       const m: AgentMessage = { role: "user", content: text, timestamp: Date.now() };
-      pending.add(m);
+      pending.set(m, false);
       agent!.steer(m);
       return "ok";
     },
@@ -43,10 +42,10 @@ export function createSteerLedger() {
     settle(): { queued: string[]; noResponse: string[] } {
       state = "finished";
       const text = (m: AgentMessage) => (m as { content: string }).content;
-      const queued = [...pending].filter((m) => !sent.has(m)).map(text);
-      const noResponse = [...pending].filter((m) => sent.has(m)).map(text);
+      const all = [...pending];
+      const queued = all.filter(([, sent]) => !sent).map(([m]) => text(m));
+      const noResponse = all.filter(([, sent]) => sent).map(([m]) => text(m));
       pending.clear();
-      sent.clear();
       agent?.clearSteeringQueue();
       return { queued, noResponse };
     },

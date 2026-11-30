@@ -171,7 +171,7 @@ function check(sc: Scenario, r: Awaited<ReturnType<typeof runScenario>>) {
   // 作者补充 2：两条事件的 texts 无交集，并集等于全部未送达的插话（各自不重复）
   expect(queued.filter((t) => noResponse.includes(t)), "P1 queued 与 no_response 无交集").toEqual([]);
   expect(new Set([...queued, ...noResponse]).size, "P1 未送达不重复").toBe(queued.length + noResponse.length);
-  for (const t of [...queued, ...noResponse]) expect(r.outcomes.get(t), `P1 ${t} 是被接受的插话`).not.toEqual(["not_running"]);
+  for (const t of [...queued, ...noResponse]) expect(["not_running", "run_finished"], `P1 ${t} 是被接受的插话`).not.toContain(r.outcomes.get(t)?.[0]);
   for (const { text, at } of r.steers) {
     const o = r.outcomes.get(text) ?? [];
     expect(o, `P1 ${text} 恰好一个结局`).toHaveLength(1);

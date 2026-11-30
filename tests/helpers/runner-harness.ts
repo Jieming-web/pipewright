@@ -1,9 +1,9 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { killGroup, spawnRunner, type EngineClient } from "../../packages/engine-client/src/index.js";
-import type { ProtocolError, SequencedEvent, StartTask } from "../../packages/engine-protocol/src/index.js";
+import type { ClientMessage, ProtocolError, SequencedEvent, StartTask } from "../../packages/engine-protocol/src/index.js";
 import { fakeModelsJson, startFakeOpenAIServer, type ScriptedTurn } from "./fake-openai-server.js";
 
 const MAIN = join(import.meta.dirname, "../../packages/engine-runner/src/main.ts");
@@ -39,7 +39,18 @@ export async function launchRunner(turns: ScriptedTurn[], setup?: (p: (...s: str
   const errors: ProtocolError[] = [];
   client.onEvent((e) => events.push(e));
   client.onError((e) => errors.push(e));
-  return { root, p, s, runner, client, events, errors };
+  return { p, s, client, events, errors };
+}
+
+let barriers = 0;
+/**
+ * 同一连接上的消息按序处理：发一条不匹配的 confirm_response 并等它的 stale_response，之前发出的消息（如 steer）就已被 runner 处理。
+ * EngineClient 没有发任意消息的公开方法，这里借用它的私有 send（发送前同样做 schema 校验）。
+ */
+export async function barrier(client: EngineClient, errors: ProtocolError[]) {
+  const requestId = `barrier-${++barriers}`;
+  (client as unknown as { send(m: ClientMessage): void }).send({ type: "confirm_response", requestId, confirmId: "no-such-confirm", approved: true, by: "test" });
+  await vi.waitFor(() => expect(errors.some((e) => e.requestId === requestId && e.code === "stale_response")).toBe(true), { timeout: 8000, interval: 5 });
 }
 
 export const task = (o: Partial<StartTask> = {}): Omit<StartTask, "type" | "requestId"> => ({

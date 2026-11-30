@@ -147,8 +147,8 @@ export class CoreEngine {
       agent = created.agent;
       killProcessGroups = created.killProcessGroups;
       agent.subscribe(onCoreEvent);
+      this.#steers.start(agent); // 契约：从 run.started 起接受插话
       events.publish({ type: "run.started", snapshot: created.snapshot });
-      this.#steers.start(agent);
     } catch (e) {
       this.#outcome = { type: "run.failed", reason: message(e) }; // 启动失败优先于更早的取消：首事件只能是 run.started 或 run.failed
       return stop();
