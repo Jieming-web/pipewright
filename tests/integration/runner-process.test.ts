@@ -488,7 +488,7 @@ describe.sequential("runner 进程：激活工具 --tools 与思考级别（engi
     const { client } = await connect(r);
     await client.start(task());
     expect(await client.waitForEnd()).toMatchObject({ type: "run.settled" });
-    expect(toolNames(r.s.requests[0])).toEqual(["read", "edit", "write", "bash"]);
+    expect(toolNames(r.s.requests[0])).toEqual(["read", "edit", "write", "bash", "search"]);
     expect((await r.exit).code).toBe(0);
   }, T);
 

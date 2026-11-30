@@ -4,12 +4,12 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createBrake, makeRepo, modelEntry, readRules, runAll, toolDecision, TOOLS } from "../../scripts/t1-real-run.js";
 
-// 10A2/10A4 调用方拦截：只放行 read 与 grep，且路径须解析软链接后落在本题副本内、已存在（作者 2026-11-24 决定）
+// 10A2/10A4 调用方拦截：只放行 read 与 search（T24-5 起，原为 pi 的 grep），且路径须解析软链接后落在本题副本内、已存在（作者 2026-11-24 决定）
 let root: string;
 let copy: string;
 const p = (...s: string[]) => join(root, ...s);
 const read = (path: unknown) => toolDecision({ toolName: "read", input: { path } }, copy);
-const grep = (path: unknown) => toolDecision({ toolName: "grep", input: { pattern: "x", path } }, copy);
+const search = (path: unknown) => toolDecision({ toolName: "search", input: { pattern: "x", path } }, copy);
 
 beforeAll(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "fp-t1u-")));
@@ -24,7 +24,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-describe.each([["read", read], ["grep", grep]] as const)("toolDecision：%s 路径", (_tool, decide) => {
+describe.each([["read", read], ["search", search]] as const)("toolDecision：%s 路径", (_tool, decide) => {
   it("副本内正常路径放行（相对、@ 前缀、绝对、子目录）", () => {
     for (const path of ["a.py", "@a.py", join(copy, "a.py"), "sub/b.py", "sub/../a.py", "sub", "."]) expect(decide(path), path).toEqual({ decision: "allow" });
   });
@@ -37,11 +37,11 @@ describe.each([["read", read], ["grep", grep]] as const)("toolDecision：%s 路�
     ["前缀相似的兄弟目录（绝对）", () => p("copy-10/a.py")],
     ["~ 展开到家目录", () => "~/.bashrc"],
     ["不存在的文件", () => "nope.py"],
-  ])("%s → 拒绝，理由说明只能访问副本内路径并写明 read 与 grep", (_, path) => {
+  ])("%s → 拒绝，理由说明只能访问副本内路径并写明 read 与 search", (_, path) => {
     const d = decide(path());
     expect(d.decision).toBe("block");
     expect(d).toHaveProperty("reason", expect.stringContaining("仓库副本内"));
-    expect(d).toHaveProperty("reason", expect.stringMatching(/read.*grep/));
+    expect(d).toHaveProperty("reason", expect.stringMatching(/read.*search/));
   });
   it("家目录本身与父目录也不放行", () => {
     expect(decide("~").decision).toBe("block");
@@ -57,22 +57,22 @@ describe("toolDecision：输入形状", () => {
   it("read 的 path 缺失或不是字符串 → 拒绝", () => {
     for (const input of [{}, { path: 1 }, null, "a.py"]) expect(toolDecision({ toolName: "read", input }, copy).decision).toBe("block");
   });
-  it("grep 只给 pattern（不给 path）时按 pi 默认的 \".\" 即副本根目录处理 → 放行；path 不是字符串 → 拒绝", () => {
-    expect(toolDecision({ toolName: "grep", input: { pattern: "x" } }, copy)).toEqual({ decision: "allow" });
-    expect(toolDecision({ toolName: "grep", input: { pattern: "x", path: 1 } }, copy).decision).toBe("block");
+  it("search 只给 pattern（不给 path）时按默认的 \".\" 即副本根目录处理 → 放行；path 不是字符串 → 拒绝", () => {
+    expect(toolDecision({ toolName: "search", input: { pattern: "x" } }, copy)).toEqual({ decision: "allow" });
+    expect(toolDecision({ toolName: "search", input: { pattern: "x", path: 1 } }, copy).decision).toBe("block");
   });
   // 拿不准就拒绝：不依赖 pi 在拦截之前的参数校验
-  it.each(["read", "grep"])("%s 的输入不是普通对象（null、字符串、数组、数字）→ 拒绝", (toolName) => {
+  it.each(["read", "search"])("%s 的输入不是普通对象（null、字符串、数组、数字）→ 拒绝", (toolName) => {
     for (const input of [null, undefined, "a.py", ".", ["a.py"], 1]) expect(toolDecision({ toolName, input }, copy).decision, JSON.stringify(input)).toBe("block");
   });
 });
 
 describe("toolDecision：其他工具", () => {
-  it("工具清单就是 read 与 grep", () => expect(TOOLS).toEqual(["read", "grep"]));
-  it.each(["bash", "edit", "write", "find", "ls", "no_such_tool"])("%s → 拒绝，理由由工具清单生成、写明可用 read 和 grep", (toolName) => {
+  it("工具清单就是 read 与 search", () => expect(TOOLS).toEqual(["read", "search"]));
+  it.each(["bash", "edit", "write", "grep", "find", "ls", "no_such_tool"])("%s → 拒绝，理由由工具清单生成、写明可用 read 和 search", (toolName) => {
     expect(toolDecision({ toolName, input: { command: "ls", path: "a.py" } }, copy)).toEqual({
       decision: "block",
-      reason: `此任务不提供 ${toolName}，可用工具：read、grep`,
+      reason: `此任务不提供 ${toolName}，可用工具：read、search`,
     });
   });
 });

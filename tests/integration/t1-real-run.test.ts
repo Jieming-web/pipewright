@@ -10,9 +10,7 @@ import { fakeModelsJson, startFakeOpenAIServer, type FakeOpenAIServer, type Scri
 import { fifoReader, fillFifo, writerOpened } from "../helpers/fifo.js";
 
 // 10A2：只用假模型跑通只读验收脚本；10B/10C 换真实模型时原样运行
-// T24-2（作者 2026-11-29 选 b）：脚本以 --tools bash 启动 runner；依赖 read/grep 真正执行的 6 个用例跳过，T24-5 验收要求跳过数为 0
-const SKIP_REASON = "等 T24-4/T24-5 加回 read/search 后恢复";
-const itNeedsReadSearch = (name: string, fn: () => Promise<void>, timeout?: number) => it.skip(`[${SKIP_REASON}] ${name}`, fn, timeout);
+// T24-5 起脚本以 --tools read,search 启动 runner（本项目的 read 与 search，search 取代 pi 的 grep，#18）
 const REPO = join(import.meta.dirname, "../..");
 const SCRIPT = join(REPO, "scripts/t1-real-run.ts");
 const FX = join(REPO, "tests/fixtures");
@@ -79,13 +77,13 @@ const readThenAnswer = (q: Q, answer: string): ScriptedTurn[] => [
 ];
 
 describe.sequential("t1-real-run：五题隔离与证据", () => {
-  itNeedsReadSearch("五题各用新 runner、内存会话与临时 git 副本；规则取自 main；引擎看不到答案、核对记录与其他题；报告可核对版本", async () => {
+  it("五题各用新 runner、内存会话与临时 git 副本；规则取自 main；引擎看不到答案、核对记录与其他题；报告可核对版本", async () => {
     // 样例副本加一份 AGENTS.md，验证规则经 main 引用进入引擎（正式样例没有规则文件）
     mkdirSync(p("sample"));
     for (const f of readdirSync(join(FX, "sample-repo")).filter((f) => /\.(py|md)$/.test(f))) copyFileSync(join(FX, "sample-repo", f), p("sample", f));
     const rules = "RULE-MARKER-7f3a: answer precisely.\n";
     writeFileSync(p("sample/AGENTS.md"), rules);
-    // 模型条目带 samplingParams（pi 并入每个请求体）：报告须如实写出
+    // 模型条目带 samplingParams：T24-2 起 runner 不读它，请求里没有；报告须如实写出未设置
     await fake(Qs.flatMap((q) => readThenAnswer(q, JSON.stringify(q.answers))), { temperature: 0.2 });
 
     const report: Report = await runAll(opts({ sampleDir: p("sample") }));
@@ -97,8 +95,8 @@ describe.sequential("t1-real-run：五题隔离与证据", () => {
     Qs.forEach((q, i) => {
       const r = report.questions[i]!;
       const [first, second] = [server!.requests[2 * i], server!.requests[2 * i + 1]];
-      // 只声明 read 与 grep；提示词里的“可用工具”与请求中的工具定义一致
-      expect(toolNames(first)).toEqual(["read", "grep"]);
+      // 只声明 read 与 search；提示词里的“可用工具”与请求中的工具定义一致
+      expect(toolNames(first)).toEqual(["read", "search"]);
       expect(/可用工具：(.+)。/.exec(seen(first))?.[1]?.split("、")).toEqual(toolNames(first));
       // 新内存会话：首个请求只有系统提示与本题提示
       expect((first as { messages: unknown[] }).messages).toHaveLength(2);
@@ -161,15 +159,14 @@ describe.sequential("t1-real-run：五题隔离与证据", () => {
     });
     expect(JSON.stringify(report)).not.toContain(cfg.apiKey);
     expect(c.maxToolCalls).toBe(30);
-    expect(c.tools).toEqual(["read", "grep"]);
+    expect(c.tools).toEqual(["read", "search"]);
     expect(c.thinking).toBe("off"); // 未给 --thinking：默认关闭
-    expect(c.rg).toMatch(/^ripgrep \d+\.\d+\.\d+/);
+    expect(c.grep).toMatch(/^grep \((BSD|GNU) grep/);
     expect(c.questionTimeoutMs).toBe(120_000);
     // 报告写的采样参数与假服务收到的请求体一致：未设置的字段请求里确实没有
-    expect(c.sampling).toMatchObject({ temperature: 0.2, top_p: null, maxTokens: cfg.models[0].maxTokens });
+    expect(c.sampling).toMatchObject({ temperature: null, top_p: null, maxTokens: cfg.models[0].maxTokens });
     for (const req of server!.requests as Record<string, unknown>[]) {
-      expect(Object.keys(req).sort()).toEqual(["max_completion_tokens", "messages", "model", "stream", "stream_options", "temperature", "tools"]);
-      expect(req.temperature).toBe(c.sampling.temperature);
+      expect(Object.keys(req).sort()).toEqual(["max_completion_tokens", "messages", "model", "stream", "stream_options", "tools"]);
       expect(req.max_completion_tokens).toBe(c.sampling.maxTokens);
     }
     expect(report.modelsConfigSha256).toBe(sha(readFileSync(p("model/models.json"))));
@@ -182,7 +179,7 @@ describe.sequential("t1-real-run：五题隔离与证据", () => {
 });
 
 describe.sequential("t1-real-run：CLI、判分分类与只读拦截", () => {
-  itNeedsReadSearch("格式错误（带原因）与内容答错分开列出；未声明的 write 与 bash 得到 not found 且无副作用；越界 read 被拦截拒绝；未全对时退出非零", async () => {
+  it("格式错误（带原因）与内容答错分开列出；未声明的 write 与 bash 得到 not found 且无副作用；越界 read 被拦截拒绝；未全对时退出非零", async () => {
     const [q1, q2, q3, q4, q5] = Qs as [Q, Q, Q, Q, Q];
     await fake([
       { kind: "text", chunks: ["```json\n" + JSON.stringify(q1.answers) + "\n```"] },
@@ -221,7 +218,7 @@ describe.sequential("t1-real-run：CLI、判分分类与只读拦截", () => {
     expect(toolMessages(server!.requests[5])).toEqual([
       "Tool write not found",
       "Tool bash not found",
-      expect.stringMatching(/仓库副本内.*read.*grep/),
+      expect.stringMatching(/仓库副本内.*read.*search/),
     ]);
     // 副本外的标准答案文件没有被读到
     expect(seen(server!.requests[5])).not.toContain(qs.sampleRepoHash);
@@ -232,7 +229,7 @@ describe.sequential("t1-real-run：CLI、判分分类与只读拦截", () => {
     expect(leftovers()).toEqual([]);
   }, 120_000);
 
-  itNeedsReadSearch("--max-tool-calls：越限的题单列为超出上限（不判分、不算服务故障），其余照常，退出 1", async () => {
+  it("--max-tool-calls：越限的题单列为超出上限（不判分、不算服务故障），其余照常，退出 1", async () => {
     const rest = Qs.slice(0, -1);
     const q5 = Qs.at(-1)!;
     const bash = (id: string): ScriptedTurn => ({ kind: "toolCall", name: "bash", args: { command: "ls" }, id });
@@ -321,7 +318,7 @@ describe.sequential("t1-real-run：思考开启（--thinking）时判卷只读�
 });
 
 describe.sequential("t1-real-run：每题工具调用刹车（tool.started 与拦截共用计数，按 callId 去重）", () => {
-  itNeedsReadSearch("已声明工具：一次 read 只计一次（上限 1 时放行）；越限的下一次 read 先取消再由拦截拒绝，请求数恰为上限 + 1，记为超出上限、不判分", async () => {
+  it("已声明工具：一次 read 只计一次（上限 1 时放行）；越限的下一次 read 先取消再由拦截拒绝，请求数恰为上限 + 1，记为超出上限、不判分", async () => {
     const [q] = Qs as [Q];
     await fake([
       { kind: "toolCall", name: "read", args: { path: q.target.path }, id: "r0" },
@@ -343,7 +340,7 @@ describe.sequential("t1-real-run：每题工具调用刹车（tool.started 与�
     expect(leftovers()).toEqual([]);
   }, 30_000);
 
-  itNeedsReadSearch("反复调用未声明的 bash：每次都计数；越限后 pi 已发出的下一个请求被取消中止，请求数恰为上限 + 2，越限后没有工具执行，记为超出上限而不是服务故障", async () => {
+  it("反复调用未声明的 bash：每次都计数；越限后 pi 已发出的下一个请求被取消中止，请求数恰为上限 + 2，越限后没有工具执行，记为超出上限而不是服务故障", async () => {
     const bash = (i: number): ScriptedTurn => ({ kind: "toolCall", name: "bash", args: { command: `echo ${i}` }, id: `b${i}` });
     await fake([bash(1), bash(2), bash(3), { kind: "hang" }]);
     const r = await runQuestion(Qs[0]!, opts({ maxToolCalls: 2 }));
@@ -361,17 +358,17 @@ describe.sequential("t1-real-run：每题工具调用刹车（tool.started 与�
   }, 30_000);
 });
 
-describe.sequential("t1-real-run：grep 接入（真实 pi grep 与 PATH 上的 rg）", () => {
-  itNeedsReadSearch("副本内 grep 带行号；工作目录没有可搜到的 git 元数据；glob 不扩大范围；越界 path 被拦截拒绝", async () => {
+describe.sequential("t1-real-run：search 接入（本项目的 search 与 PATH 上的 grep）", () => {
+  it("副本内 search 带行号；工作目录没有可搜到的 git 元数据；glob 不扩大范围（search 无此参数，参数校验拒绝）；越界 path 被拦截拒绝", async () => {
     const [q] = Qs as [Q];
-    const grep = (args: object, id: string): ScriptedTurn => ({ kind: "toolCall", name: "grep", args, id });
+    const search = (args: object, id: string): ScriptedTurn => ({ kind: "toolCall", name: "search", args, id });
     await fake([
-      grep({ pattern: "def " }, "g1"),
-      // .git/config 的固定键名：工作目录里若有 .git，rg --hidden 会搜到
-      grep({ pattern: "repositoryformatversion" }, "g2"),
+      search({ pattern: "def " }, "g1"),
+      // .git/config 的固定键名：工作目录里若有 .git，grep -r 会搜到（search 另外排除 .git）
+      search({ pattern: "repositoryformatversion" }, "g2"),
       // 基准仓库就在工作目录的兄弟目录 ../git 下
-      grep({ pattern: "repositoryformatversion", glob: "../**" }, "g3"),
-      grep({ pattern: "def ", path: "../git" }, "g4"),
+      search({ pattern: "repositoryformatversion", glob: "../**" }, "g3"),
+      search({ pattern: "def ", path: "../git" }, "g4"),
       { kind: "text", chunks: [JSON.stringify(q.answers)] },
     ]);
     const r = await runQuestion(q, opts());
@@ -380,9 +377,9 @@ describe.sequential("t1-real-run：grep 接入（真实 pi grep 与 PATH 上的 
     const [g1, g2, g3, g4] = toolMessages(server!.requests[4]);
     expect(g1).toMatch(/^\w+\.py:\d+: def /m);
     expect(g2).toBe("No matches found");
-    expect(g3).toBe("No matches found");
-    expect(g4).toMatch(/仓库副本内.*read.*grep/);
-    expect(r.denials).toEqual([{ toolName: "grep", input: { pattern: "def ", path: "../git" } }]);
+    expect(g3).toMatch(/^Validation failed for tool "search":[\s\S]*glob/); // 没有执行，更不会搜到 ../ 下的内容
+    expect(g4).toMatch(/仓库副本内.*read.*search/);
+    expect(r.denials).toEqual([{ toolName: "search", input: { pattern: "def ", path: "../git" } }]);
     expect(r.undeclaredCalls).toEqual([]);
     expect(leftovers()).toEqual([]);
   }, 30_000);

@@ -3,9 +3,12 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { join, relative } from "node:path";
+import { validateToolArguments } from "@earendil-works/pi-ai";
+import { createGrepRetriever } from "../../packages/engine-runner/src/retriever.js";
 import { createEditTool } from "../../packages/engine-runner/src/tools/edit.js";
 import { createReadTool } from "../../packages/engine-runner/src/tools/read.js";
 import type { ToolRoots } from "../../packages/engine-runner/src/tools/roots.js";
+import { createSearchTool } from "../../packages/engine-runner/src/tools/search.js";
 import { createWriteTool } from "../../packages/engine-runner/src/tools/write.js";
 
 export type Snap = Map<string, string>;
@@ -45,15 +48,23 @@ export const subst = (v: unknown, root: string, work: string): any =>
 
 export const readJsonl = (p: string) => readFileSync(p, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
-/** pi 的 edit 参数是 `edits: [{oldText,newText}]`；我们的是单个 `oldText`/`newText`（T24-4 接口） */
-export const toOurArgs = (toolName: string, args: any) =>
-  toolName === "edit" ? { path: args.path, oldText: args.edits[0].oldText, newText: args.edits[0].newText } : args;
+/** pi 的 edit 参数是 `edits: [{oldText,newText}]`，我们的是单个 `oldText`/`newText`（T24-4 接口）；pi grep 的 `limit` 是我们 search 的 `maxHits` */
+export const toOurArgs = (toolName: string, args: any) => {
+  if (toolName === "edit") return { path: args.path, oldText: args.edits[0].oldText, newText: args.edits[0].newText };
+  if (toolName !== "grep" || args.limit === undefined) return args;
+  const { limit, ...rest } = args;
+  return { ...rest, maxHits: limit };
+};
 
-/** 直接调用我们的文件工具；失败（抛出）记为 isError，与 core 把异常包成 isError 结果一致 */
+/** pi 的工具名 → 我们的（#18：pi 的 grep 对应 search） */
+const TOOLS = { read: createReadTool, edit: createEditTool, write: createWriteTool, grep: (roots: ToolRoots) => createSearchTool(createGrepRetriever(roots)) };
+
+/** 直接调用我们的工具，先过 core 同样的参数校验；失败（抛出）记为 isError，与 core 把异常包成 isError 结果一致 */
 export async function callTool(roots: ToolRoots, toolName: string, args: unknown) {
-  const make = { read: createReadTool, edit: createEditTool, write: createWriteTool }[toolName as "read" | "edit" | "write"];
+  const tool = TOOLS[toolName as keyof typeof TOOLS](roots);
   try {
-    const r = await make(roots).execute("c", args as never);
+    const valid = validateToolArguments(tool, { type: "toolCall", id: "c", name: tool.name, arguments: args as never });
+    const r = await tool.execute("c", valid as never);
     return { isError: false, text: r.content.map((c) => (c as { text: string }).text).join("") };
   } catch (e) {
     return { isError: true, text: (e as Error).message };

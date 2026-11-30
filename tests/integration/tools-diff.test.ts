@@ -1,4 +1,4 @@
-// 少量行为对照（021 决定 3）：read 截断、edit 零次/多次匹配、write 覆盖，与 pi 1.5.1 的预录输出（pi-reference.jsonl）比较。
+// 少量行为对照（021 决定 3）：read 截断、edit 零次/多次匹配、write 覆盖、search 单文件与匹配上限，与 pi 1.5.1 的预录输出（pi-reference.jsonl）比较。
 // 字段相同才算通过；有意不同的字段列在 EXPECTED_DIFFS，并断言它们确实不同（清单不能过期）。
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -18,11 +18,14 @@ const EXPECTED_DIFFS: Record<string, Partial<Record<"isError" | "text", string>>
   "edit-not-found": { text: "错误文本写明 0 matches（#9）" },
   "edit-duplicate": { text: "错误文本写明 2 matches（#9）" },
   "write-overwrite": { text: "写明 overwrote existing file (<旧字节数> bytes)（验收 4）" },
+  // search（T24-5）：pi 用 rg --hidden，我们用 grep；单文件命中的格式相同，没有差异
+  "grep-file-path": {},
+  "grep-match-limit": { text: "上限提示放首行 [partial]（design 3.13），不放末尾；参数名 maxHits（pi 为 limit）" },
 };
 
-/** read 显示出来的原文行：我们去掉行号与 [..] 提示行，pi 去掉末尾的 \n\n[..] 提示 */
+/** read / grep 显示出来的原文行或命中行：我们去掉行号与 [..] 提示行，pi 去掉末尾的 \n\n[..] 提示 */
 const shownLines = (toolName: string, text: string, ours: boolean) =>
-  toolName !== "read" ? undefined
+  toolName !== "read" && toolName !== "grep" ? undefined
   : ours ? text.split("\n").filter((l) => !l.startsWith("[")).map((l) => l.replace(/^ *\d+\t/, ""))
   : text.replace(/\n\n\[[^\n]*\]$/, "").split("\n");
 

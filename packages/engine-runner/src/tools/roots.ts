@@ -9,7 +9,8 @@ export interface ToolRoots {
   write: string;
 }
 
-const inside = (root: string, p: string) => {
+/** p 是否在 root 之内（含 root 本身）；两者都应是真实路径 */
+export const inside = (root: string, p: string) => {
   const r = relative(root, p);
   return r === "" || (r !== ".." && !r.startsWith(".." + sep) && !isAbsolute(r));
 };

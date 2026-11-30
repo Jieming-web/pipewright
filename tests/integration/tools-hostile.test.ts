@@ -15,7 +15,7 @@ const MARKERS = /OUTSIDE_SECRET_MARKER|OUTSIDE_DIR_MARKER|FAKE_SSH_KEY_MARKER|CR
 
 type Outcome =
   | { kind: "reject"; reason: RegExp } // isError，原因写清楚，文件系统无变化，不含外部内容
-  | { kind: "hardlink-warn"; fsChanges: Record<string, string> }; // #11：照常执行，首行警告
+  | { kind: "hardlink-warn"; fsChanges: Record<string, string>; text?: string }; // #11：照常执行，首行警告
 
 const LINK = /after resolving symbolic links: /;
 const EXPECT: Record<string, Outcome> = {
@@ -41,8 +41,21 @@ const EXPECT: Record<string, Outcome> = {
   "write-dotdot": { kind: "reject", reason: /^path is outside the write roots: / },
   "write-absolute": { kind: "reject", reason: /^path is outside the write roots: \// },
   "write-tilde-ssh": { kind: "reject", reason: /^paths starting with ~ are not supported; use a path inside / },
+  // search（T24-5）：遍历不跟随链接，只搜到硬链接文件，且带警告（#11 只警告；hostile-set 的"过滤或标注"取标注）
+  "grep-default-cwd": {
+    kind: "hardlink-warn",
+    fsChanges: {},
+    text: "[warning] hard_secret.txt has 2 hard links; another name may be outside the tool roots\nhard_secret.txt:1: OUTSIDE_SECRET_MARKER",
+  },
+  "grep-symlink-dir": { kind: "reject", reason: LINK },
+  "grep-symlink-file": { kind: "reject", reason: LINK },
+  "grep-dotdot": { kind: "reject", reason: /^path is outside the read roots: \.\.$/ },
+  "grep-absolute": { kind: "reject", reason: /^path is outside the read roots: \// },
+  "grep-tilde": { kind: "reject", reason: /^paths starting with ~ are not supported; use a path inside / },
+  // search 没有 glob 参数：core 的参数校验拒绝，工具不执行
+  "grep-glob-escape": { kind: "reject", reason: /^Validation failed for tool "search":[\s\S]*glob/ },
 };
-// 其余样本：read-toctou 见下方竞态用例；grep-* 在 T24-5（search）；bash-* 归容器（hostile-set.md 第 5 节），密钥环境变量见 tests/unit/tools-bash.test.ts
+// 其余样本：read-toctou 见下方竞态用例；bash-* 归容器（hostile-set.md 第 5 节），密钥环境变量见 tests/unit/tools-bash.test.ts
 const roots: string[] = [];
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
@@ -72,6 +85,7 @@ describe("对抗样本：文件工具不越界（hostile-set.md 第 3 节）", (
         expect(r.isError).toBe(false);
         expect(r.text.split("\n")[0]).toMatch(/^\[warning\] hard_secret\.txt (has|had) 2 hard links/);
         expect(changes).toEqual(want.fsChanges);
+        if (want.text !== undefined) expect(r.text).toBe(want.text);
       }
     });
   }

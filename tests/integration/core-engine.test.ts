@@ -124,7 +124,7 @@ describe.sequential("CoreEngine 运行", () => {
       role: "system",
       content: `You are a coding agent working in the repository at ${p("work")}.\nUse the tools to inspect and change files; run commands with bash. Read before you edit.\nWhen the task is done, reply with a short summary of what you changed.\n\n<context-file repo="alpha" path="AGENTS.md" commit="c1">\nrule alpha\n</context-file>`,
     });
-    expect(req.tools.map((t) => t.function.name)).toEqual(["read", "edit", "write", "bash"]);
+    expect(req.tools.map((t) => t.function.name)).toEqual(["read", "edit", "write", "bash", "search"]);
   }, 10_000);
 
   it("工具后继续回答：allow 时真实 bash 在临时目录产生 marker", async () => {

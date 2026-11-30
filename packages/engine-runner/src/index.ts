@@ -10,6 +10,8 @@ export * from "./tools/bash.js";
 export * from "./tools/read.js";
 export * from "./tools/edit.js";
 export * from "./tools/write.js";
+export * from "./tools/search.js";
+export * from "./retriever.js";
 export * from "./core-agent.js";
 export * from "./raw-event-recorder.js";
 export * from "./core-engine.js";

@@ -20,10 +20,10 @@ const ROOT = join(import.meta.dirname, "..");
 const MAIN = join(ROOT, "packages/engine-runner/src/main.ts");
 const FIXTURES = join(ROOT, "tests/fixtures");
 /** 声明给模型（runner --tools）并由拦截放行的工具；提示词与拒绝理由都由它生成 */
-export const TOOLS = ["read", "grep"] as const;
+export const TOOLS = ["read", "search"] as const;
 const TOOL_LIST = TOOLS.join("、");
-/** T24-2 起 runner 只有 bash（作者 2026-11-29 选 b）：先以 --tools bash 启动；read/grep 在 T24-4/T24-5 加回后改回 TOOLS，完整工具集在 T24-10 恢复 */
-const RUNNER_TOOLS = "bash";
+/** runner 只激活 TOOLS（T24-5 起 read、search 是本项目工具；T24-2 时曾只有 bash） */
+const RUNNER_TOOLS = TOOLS.join(",");
 const STEPS = "先用工具查看需要的文件，确认后再作答；最终回答只输出 JSON 数组，不要用代码块包裹，不要加任何解释文字。";
 const EXAMPLE = '[{"path":"example.py","line":12}]'; // 样例中没有 example.py：示例不含真实答案
 
@@ -75,8 +75,8 @@ export type Report = {
     tools: readonly string[];
     /** 请求的思考级别（runner --thinking）；模型条目 reasoning:false 时 pi 实际按 off 运行 */
     thinking: string;
-    /** PATH 上 rg 的版本行（pi grep 依赖它）；找不到为 null */
-    rg: string | null;
+    /** PATH 上 grep 的版本行（search 依赖它，retrieval.md 2.1）；找不到为 null */
+    grep: string | null;
   };
   versions: {
     sampleRepoHash: string;
@@ -129,7 +129,7 @@ export function modelEntry(config: { providers?: Record<string, any> }, m: RunOp
 
 /**
  * 样例 .py/.md 的临时 git 副本，提交到 main；固定身份与时间，同一内容得到同一基准 commit。files 由副本的 git ls-files 生成。
- * runner 的工作目录 workDir 是从索引导出的纯文件：pi 的 grep 带 --hidden，工作目录里不能有可搜到的 .git。
+ * runner 的工作目录 workDir 是从索引导出的纯文件：search 会搜隐藏文件，工作目录里不放 .git（search 另外也排除 .git）。
  */
 export function makeRepo(sampleDir: string, dir: string, workDir: string): { files: string[]; baseCommit: string } {
   mkdirSync(dir);
@@ -154,7 +154,8 @@ export const readRules = (dir: string): Promise<ContextFile[]> =>
   readGitContextFiles([{ repo: "sample", repoDir: dir, baseRef: "refs/heads/main", paths: ["AGENTS.md"] }]);
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-/** 照 pi 1.5.1 read/grep 的解析（utils/paths.js resolvePath）：统一空白、去掉开头 @、展开 ~、file:// 转路径，再相对 cwd 解析 */
+/** 照 pi 1.5.1 read/grep 的解析（utils/paths.js resolvePath）：统一空白、去掉开头 @、展开 ~、file:// 转路径，再相对 cwd 解析。
+ * 本项目的 read/search 不去 @、拒绝 ~ 与 file:（tools.md 1.3），与这里不完全一致；不会越界：@x 按 x 检查放行后，工具找的是副本内字面的 @x */
 export function piResolve(input: string, cwd: string): string {
   let s = input.replace(UNICODE_SPACES, " ");
   if (s.startsWith("@")) s = s.slice(1);
@@ -166,8 +167,8 @@ export function piResolve(input: string, cwd: string): string {
 
 /**
  * 调用方拦截（作者 2026-11-24 决定）：声明清单之外的工具一律拒绝（第二道防线）；
- * read 的 path、grep 的 path（缺省为 pi 默认的 "."）须解析软链接后落在副本内且已存在
- * （不存在的一律拒绝：pi 对不存在的路径还会试 NFD 等变体，不去猜）。grep 的 glob 只在搜索根内过滤，不另作限制。
+ * read 的 path、search 的 path（缺省为 "."）须解析软链接后落在副本内且已存在
+ * （不存在的一律拒绝）。search 没有 glob 参数（多给的参数由 core 的参数校验拒绝）。
  */
 export function toolDecision({ toolName, input }: Pick<ToolRequest, "toolName" | "input">, copyDir: string): Decision {
   if (!(TOOLS as readonly string[]).includes(toolName)) return { decision: "block", reason: `此任务不提供 ${toolName}，可用工具：${TOOL_LIST}` };
@@ -175,7 +176,7 @@ export function toolDecision({ toolName, input }: Pick<ToolRequest, "toolName" |
     // 拿不准就拒绝：输入不是普通对象时不依赖 pi 在拦截之前的参数校验
     if (typeof input !== "object" || input === null || Array.isArray(input)) throw new Error("not an object");
     const raw = (input as { path?: unknown }).path;
-    const path = toolName === "grep" && raw === undefined ? "." : raw;
+    const path = toolName === "search" && raw === undefined ? "." : raw;
     if (typeof path !== "string") throw new Error("no path");
     const root = realpathSync(copyDir);
     const rel = relative(root, realpathSync(piResolve(path, root)));
@@ -203,7 +204,7 @@ export function createBrake(max: number, onExceeded: () => void) {
   return { onToolStarted: count, onIntercept: count };
 }
 
-/** runner 子进程的环境；rg 版本也在同样的环境里探测 */
+/** runner 子进程的环境；grep 版本也在同样的环境里探测 */
 const runnerEnv = (tmp: string): NodeJS.ProcessEnv => ({ ...process.env, TMPDIR: tmp });
 
 function buildPrompt(q: Question, files: string[]): string {
@@ -319,19 +320,18 @@ export async function runAll(o: RunOptions): Promise<Report> {
       startedAt,
       source: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain") !== "" },
       modelEntry: entry,
-      // 依据 pi 1.5.1 openai-completions（模型条目的 samplingParams 原样并入每个请求体），由集成测试对照假服务收到的请求体核对
+      // T24-2 起 runner（pi-agent-core）不读模型条目的 samplingParams（model-config.ts），请求里不带采样参数；由集成测试对照假服务收到的请求体核对
       sampling: {
         temperature: null,
         top_p: null,
         maxTokens: entry.model?.maxTokens ?? null,
-        ...entry.model?.samplingParams,
-        note: "null 表示请求中未设置、由服务端默认（runner 与 pi 会话都不设采样参数，只有模型条目的 samplingParams 会发送）；maxTokens 为 pi 按模型条目发送的上限，随剩余上下文截断，字段名 max_tokens/max_completion_tokens 由 compat 决定",
+        note: "null 表示请求中未设置、由服务端或模型代理决定（runner 不读模型条目的 samplingParams，本脚本也不设）；maxTokens 为按模型条目发送的上限，随剩余上下文截断，字段名 max_tokens/max_completion_tokens 由 compat 决定",
       },
       maxToolCalls: o.maxToolCalls ?? MAX_TOOL_CALLS,
       questionTimeoutMs: o.questionTimeoutMs ?? QUESTION_TIMEOUT_MS,
       tools: TOOLS,
       thinking: o.thinking ?? DEFAULT_THINKING,
-      rg: spawnSync("rg", ["--version"], { encoding: "utf8", env: runnerEnv(tmpdir()) }).stdout?.split("\n")[0] || null,
+      grep: spawnSync("grep", ["--version"], { encoding: "utf8", env: runnerEnv(tmpdir()) }).stdout?.split("\n")[0] || null,
     },
     versions: {
       sampleRepoHash: sampleHash(o.sampleDir ?? join(FIXTURES, "sample-repo")),
