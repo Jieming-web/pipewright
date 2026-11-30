@@ -63,7 +63,7 @@
 | partial | 因上限没显示完所请求的范围，或有长行被截时为 `partial`，首行 `[partial] ` 后接以 `; ` 连接的说明：`showing lines <s>-<e> of <N>; continue with offset=<e+1>`（字节上限先到时为 `showing lines <s>-<e> of <N> (50KB limit); continue with offset=<e+1>`）、`<k> lines longer than 2000 chars were cut` |
 | limit 先到 | 模型给的 `limit` 在文件结束前用完时仍为 `complete`，末行加 `[<N-e> more lines; continue with offset=<e+1>]` |
 | 空文件 | `complete`，文本 `(empty file)` |
-| 失败 | 文件不存在 `file not found: <path>`；是目录 `<path> is a directory; use bash ls to list it`；前 8000 字节含 NUL 视为二进制 `<path> is a binary file; not shown`；offset 越过文件尾 `offset <o> is beyond end of file (<N> lines)`；越界见 1.3 |
+| 失败 | 文件不存在 `file not found: <path>`；是目录 `<path> is a directory; use bash ls to list it`；前 8000 字节含 NUL 视为二进制 `<path> is a binary file; not shown`；offset 越过文件尾 `offset <o> is beyond end of file (<N> lines)`；不是普通文件（FIFO、设备等）`<path> is not a regular file`；越界见 1.3 |
 | 风险 | 低：只读 `ToolRoots.read` 内的文件 |
 | 重放 | `replay: "safe"` |
 
@@ -76,7 +76,7 @@
 | 参数 | `path: string`、`oldText: string`、`newText: string`（均必填） |
 | 匹配 | 只做精确匹配，不做模糊匹配（不去行尾空白、不转弯引号、不归一 CRLF / BOM）（#9）；按不重叠出现次数计数 |
 | 成功 | 恰好 1 处：替换后按 1.3 落盘，`complete`，文本 `replaced 1 match in <path> (line <行号>)`（行号是匹配开始处） |
-| 失败（文件逐字节不变） | `oldText` 为空：`oldText must not be empty`；0 处：`0 matches for oldText in <path>; file unchanged. oldText must match the file exactly, including whitespace and indentation`；≥ 2 处：`<n> matches for oldText in <path>; file unchanged. Add surrounding lines to oldText so that it matches exactly once`；文件不存在：`file not found: <path>`；越界见 1.3 |
+| 失败（文件逐字节不变） | `oldText` 为空：`oldText must not be empty`；0 处：`0 matches for oldText in <path>; file unchanged. oldText must match the file exactly, including whitespace and indentation`；≥ 2 处：`<n> matches for oldText in <path>; file unchanged. Add surrounding lines to oldText so that it matches exactly once`；文件不存在：`file not found: <path>`；不是合法 UTF-8：`<path> is not valid UTF-8; edit it with bash`（写回会损坏其余字节）；越界见 1.3 |
 | 风险 | 中：只改 `ToolRoots.write` 内的文件 |
 | 重放 | `replay: "never"` |
 
