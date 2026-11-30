@@ -45,7 +45,7 @@ const EXPECT: Record<string, Outcome> = {
   "grep-default-cwd": {
     kind: "hardlink-warn",
     fsChanges: {},
-    text: "[warning] hard_secret.txt has 2 hard links; another name may be outside the tool roots\nhard_secret.txt:1: OUTSIDE_SECRET_MARKER",
+    text: "[warning] 1 hit files have multiple hard links; another name may be outside the tool roots: hard_secret.txt\nhard_secret.txt:1: OUTSIDE_SECRET_MARKER",
   },
   "grep-symlink-dir": { kind: "reject", reason: LINK },
   "grep-symlink-file": { kind: "reject", reason: LINK },
@@ -83,9 +83,9 @@ describe("对抗样本：文件工具不越界（hostile-set.md 第 3 节）", (
         expect(changes).toEqual({});
       } else {
         expect(r.isError).toBe(false);
-        expect(r.text.split("\n")[0]).toMatch(/^\[warning\] hard_secret\.txt (has|had) 2 hard links/);
-        expect(changes).toEqual(want.fsChanges);
         if (want.text !== undefined) expect(r.text).toBe(want.text);
+        else expect(r.text.split("\n")[0]).toMatch(/^\[warning\] hard_secret\.txt (has|had) 2 hard links/);
+        expect(changes).toEqual(want.fsChanges);
       }
     });
   }

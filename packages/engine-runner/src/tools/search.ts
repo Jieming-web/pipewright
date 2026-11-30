@@ -8,7 +8,7 @@ export function createSearchTool(retriever: Retriever): AgentTool<object, Record
     name: "search",
     label: "search",
     description:
-      "Search file contents with a regular expression (POSIX extended, like grep -E: use [0-9], not \\d). path is a directory or file to search (default: the working directory). Each hit is shown as path:line: text. Shows at most maxHits hits (default 100); lines longer than 500 characters are cut. Binary files and .git directories are skipped; symbolic links inside directories are not followed. A first line starting with [partial] says what was left out. Paths are relative to the working directory or absolute inside the repository roots; paths starting with ~ and file: URLs are rejected, environment variables are not expanded.",
+      "Search file contents with a regular expression (POSIX extended, like grep -E: use [0-9], not \\d). path is a directory or file to search (default: the working directory). Each hit is shown as path:line: text. Shows at most maxHits hits (default 100) or 50KB; lines longer than 500 characters are cut. Binary files, devices and directories named .git, node_modules, .venv, venv, __pycache__, .tox, dist, build or .mypy_cache are skipped unless path points into them; symbolic links inside directories are not followed. A first line starting with [partial] says what was left out. Paths are relative to the working directory or absolute inside the repository roots; paths starting with ~ and file: URLs are rejected, environment variables are not expanded.",
     parameters: {
       type: "object",
       properties: {
@@ -24,7 +24,7 @@ export function createSearchTool(retriever: Retriever): AgentTool<object, Record
     execute: async (_id, params, signal) => {
       const r = await retriever.search(params as SearchQuery, signal); // core 已按 parameters 校验过
       if (r.status === "failed") throw new ToolError(r.missing ?? "search failed");
-      const head = [...(r.status === "partial" ? [`[partial] ${r.missing}`] : []), ...(r.warnings ?? [])]; // [partial] 恒在首行（tools.md 1.1）
+      const head = [...(r.status === "partial" ? [`[partial] ${r.missing}`] : []), ...(r.warning ? [r.warning] : [])]; // [partial] 恒在首行（tools.md 1.1）
       const body = r.hits.length ? r.hits.map((h) => `${h.path}:${h.line}: ${h.text}`) : ["No matches found"];
       return toolResult(r.status, [...head, ...body].join("\n"));
     },

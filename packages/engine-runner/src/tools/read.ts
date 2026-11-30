@@ -4,7 +4,7 @@ import { hardLinkWarning, pathHelp, readReal, resolveInRoots, type ToolRoots } f
 
 // 与 pi 相同（T2 现有轨迹 25 次 read 均未触及，沿用；021 决定 3）
 const MAX_LINES = 2000;
-const MAX_BYTES = 50 * 1024;
+export const MAX_BYTES = 50 * 1024;
 const MAX_LINE_CHARS = 2000;
 
 type Params = { path: string; offset?: number; limit?: number };
