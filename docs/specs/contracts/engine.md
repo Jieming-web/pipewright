@@ -183,5 +183,5 @@
 | 2026-11-25 | 措辞更正：第一事件规则中等待期间取消一句，「此时没有打开任何文件」改为「此时打开尚未完成」（取消后底层打开仍可能稍后完成） | 作者 2026-11-25（T2-1 返修） | 无（不改行为） |
 | 2026-11-25 | 2.3：清理过程中放行 `model.request.finished`（终止事件之前）；强杀时进行中的请求没有该事件 | 评测框架需求（T2-3） | T2 评测框架 |
 | 2026-11-25 | 新增传输「stdio 桥」：stdin/stdout 行与 WebSocket 帧一一对应，退出码约定（runner 退出码，强杀为 137，帧含换行为 2） | 评测框架需求（T2-4） | T2 评测框架 |
-| 2026-11-29 | 新增客户端消息 `steer`、错误码 `not_running`、2.5 插话（送达三分类与 `steer.undelivered` 报告）；2.3 清理中放行 `steer.undelivered` 作为第二个例外；`steer` 的 `run_finished` 不关闭连接 | 决定 #6/#7/#8（作者 2026-11-29）；T24-3 | engine-client（`steer(text)`）、T26 网页；Python 客户端不受影响（不发 `steer`） |
 | 2026-11-29 | 引擎改为 pi-agent-core（`RunSnapshot.engine.name` 为 `pi-agent-core`）：`sessionDir` 返回 `not_implemented`；`--tools` 改为本项目工具清单（T24-2 只有 bash，未给时全部激活）；模型请求重试改由本项目重试层实现（规则不变：最多 3 次、2/4/8 秒）；工具进程按进程组结束；不再依赖 `rg`、不设 `PI_OFFLINE`；诊断录制改为 core 事件 | 018（改接 pi-agent-core）；T24 计划 #14、#16；T24-2 | T24-S 评测、engine-client、T2 评测框架 |
+| 2026-11-29 | 新增客户端消息 `steer`、错误码 `not_running`、2.5 插话（送达三分类与 `steer.undelivered` 报告）；2.3 清理中放行 `steer.undelivered` 作为第二个例外；`steer` 的 `run_finished` 不关闭连接 | 决定 #6/#7/#8（作者 2026-11-29）；T24-3 | engine-client（`steer(text)`）、T26 网页；Python 客户端不受影响（不发 `steer`） |

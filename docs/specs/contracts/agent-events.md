@@ -129,5 +129,5 @@ T24-2 去掉的行：`auto_retry_start`/`auto_retry_end`、`agent_settled`、`en
 | 2026-11-22 | 初版：事件定义、pi 映射、重试残留规则、序号与终止规则 | 作者决定 ①（重试残留文字） | Task 4、8B、9A |
 | 2026-11-25 | 新增进度事件 `model.request.finished`（每次模型请求结束的停止原因与用量，含失败尝试与被中止请求） | 评测框架需求（T1 推迟项，T2-3） | T2 评测框架、engine-client |
 | 2026-11-25 | 更正映射表：助手 `error`/`aborted` 的 `message_end` 仍产生 `model.request.finished`，只是不产生 `message.completed`（原行写“无”，与新增行矛盾） | T2-3 规格审查 | 无（不改行为） |
-| 2026-11-29 | 新增进度事件 `steer.undelivered{texts, reason}`（插话未送达报告，`engine.md` 2.5） | 决定 #6；作者 2026-11-29 送达三分类；T24-3 | engine-client、T26 网页、T2 评测框架（不认识的事件类型须忽略或放行） |
 | 2026-11-29 | 引擎改为 pi-agent-core：转换函数改名 `convertCoreEvent`；对应表去掉 `agent_settled`、`auto_retry_*`、`entry_appended`，新增重试层的 `model_request_retry`（被重试的失败尝试仍各有一条 `model.request.finished`）；终止判定改为 `prompt()` 返回；`snapshot.engine.name` 为 `pi-agent-core` | 018；T24 计划 #14；T24-2 | engine-runner、T2 评测框架（读 `engine.name` 与录制文件的脚本） |
+| 2026-11-29 | 新增进度事件 `steer.undelivered{texts, reason}`（插话未送达报告，`engine.md` 2.5） | 决定 #6；作者 2026-11-29 送达三分类；T24-3 | engine-client、T26 网页、T2 评测框架（不认识的事件类型须忽略或放行） |

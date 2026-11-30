@@ -148,6 +148,7 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 | 18.（返修 2，取代第 4、17 行与此前"13 个全部恢复"的做法）t1-real-run：`scripts/t1-real-run.ts` 以 `--tools bash` 启动 runner（新常量 `RUNNER_TOOLS`，拦截与提示词仍按 `TOOLS` = read/grep）；能通过的 7 个用例恢复运行，依赖 read/grep 真正执行的 6 个用 `itNeedsReadSearch` 跳过，用例名前缀写明"等 T24-4/T24-5 加回 read/search 后恢复"；T24-5 验收要求跳过数为 0 | 6 个用例需要真实的 read/grep。证据：返修 1 只改启动参数时 `Tests 6 failed \| 7 passed (13)`（第 17 行列出的断言） | 提议人：AI（T24-2 实现子 agent）；确认人：作者（2026-11-29："t1-real-run 选 b：- 启动参数改为 --tools bash，恢复能通过的 7 个；依赖 read/grep 的 6 个继续跳过，跳过原因写明"等 T24-4/T24-5 加回 read/search 后恢复"。- T24-5 验收增加一条：t1-real-run 跳过数为 0。"） | 跳过数从 13 降到 6 |
 | 19.（返修 2，修改第 16 行）结束进程组改为：每个组都尝试，其他错误收集起来，全部试完再抛第一个；并移到 `agent.abort()` 之后、`waitForIdle()` 之前，等待超过 5 秒清理时限时也已执行（契约 engine.md「工具进程」、tools.md 1.2 已先改） | 原来遇到第一个错误就停，后面的组不会被结束；原来放在等待之后，等待超时就不执行 | 确认人：作者（2026-11-29："1. 修：先对所有进程组逐个尝试终止，收集错误，全部尝试完再抛出第一个错误"；"2. 修：杀进程组移到等待 agent 停止之前，或放进不受清理时限影响的 finally，保证超时时也会执行"） | 无 |
 | 20.（返修 2，新）EPERM 与 ESRCH 一样视为"该组已结束"，不算清理失败 | 移到等待之前后，用例「正在运行的延迟 marker 工具被取消」失败：`cleanup failed: kill EPERM`。macOS 对刚被整组 SIGKILL、成员还是僵尸进程的组返回 EPERM。实测：整组 SIGKILL 后 1 ms 再杀，20 次中 11 次 EPERM、9 次 ESRCH，5 ms 后 20 次全是 ESRCH。EPERM 的另一种可能是 pgid 已被别的用户复用，这时本来也不该杀 | 提议人：AI（T24-2 实现子 agent）；确认人：作者（2026-11-29："EPERM 维持现状，加个小测试，T24-2 同意"） | 注入失败的用例改用 EIO；返修 3 加用例「某个进程组结束时得到 EPERM：不算清理失败，run.settled，其余组仍被结束」 |
+| 21.（作者确认，对应第 1、5、6、10、11 行；这些行的"待作者确认"以本行为准，原文按"实现说明只能追加"不改） | — | 确认人：作者（2026-11-30："T24-2 五行确认，T24-3 四项同意，小问题按建议修"） | 无 |
 
 ## T24-2.4 偏离 pi 默认行为的工具设计（关卡 G 预测登记文件尚未建立，一律标"未验证"）
 
@@ -208,6 +209,9 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 | 6. 记账写成独立模块 `steer-ledger.ts`，CoreEngine 与性质测试共用（计划写的是"在 core-engine.ts 里另写一份"） | 性质测试测的就是产品代码，不会出现两份不一致的逻辑 | 提议人：AI；确认人：待作者确认（只影响写法） | 无 |
 | 7. A3 与"两类同时出现"合成一个用例（S1 进了被取消的请求 → no_response；S2 在挂起期间到达 → queued） | 一个场景同时满足两条要求 | 提议人：AI；确认人：待作者确认（只影响写法） | 无 |
 | 8. `steeringMode: "all"`，不用 pi 默认的 `"one-at-a-time"` | `one-at-a-time` 送出 n 条插话要多 n 次请求；硬退出时剩下的会静默留在队列里；`peekQueuedMessages()` 只返回队首（steer-state-machine.md 2.1、V4、V9） | 确认人：作者（2026-11-29："按建议（#6 报告未送达不续跑；#7 空闲拒绝回 not_running；#8 用 "all"）"） | 偏离 pi 默认 |
+| 9.（返修 1，补记）`createCoreAgent` 新增必填参数 `wrapStreamFn`（brief 的 Files 只列了 core-engine.ts，没写 core-agent.ts 的接口变化） | 记账要包在重试层外面，而流式函数是在 `createCoreAgent` 里组装的；只有 CoreEngine 一个调用方，所以设为必填 | 提议人：AI；确认人：作者（2026-11-30："T24-2 五行确认，T24-3 四项同意，小问题按建议修"） | 无 |
+| 10.（返修 1，补记）新文件 `tests/helpers/runner-harness.ts`（不在 brief 的 Files 列表中） | `core-steer-runner` 与 `core-context-files` 都要启动真实 runner 子进程；runner-process.test.ts 的启动代码是用例内闭包，不能直接复用（合并它不做，作者已同意） | 提议人：AI；确认人：作者（2026-11-30："T24-2 五行确认，T24-3 四项同意，小问题按建议修"） | 无 |
+| 11.（作者确认，对应第 4–7 行；这些行的"待作者确认"以本行为准，原文不改） | — | 确认人：作者（2026-11-30："T24-2 五行确认，T24-3 四项同意，小问题按建议修"） | 无 |
 
 ## T24-3.4 验证记录
 
@@ -221,3 +225,10 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - `steer` 被接受时没有确认消息，所以 A1、A2 只能靠时间余量让插话落在请求进行中：A1 在第 2 个请求到达后插话，fake server 1.5 秒后才回 400；A2 在第一个文本块时插话，后两块各隔 1 秒。机器卡顿超过这些余量时会误报失败。
 - 清理失败或超时（`waitForIdle` 卡住）时不会有 `steer.undelivered`（契约 2.5 已写明）。
 - 送达报告只给出插话原文，不带 `requestId`；同一句话发两次时，网页没法分清是哪一次没送达。
+
+## T24-3.6 返修 1（2026-11-30 追加）
+
+- A1、A2 不再依赖时间余量（取代 T24-3.5 第 1 条）：`barrier()` 在同一连接上发一条不匹配的 `confirm_response`，等它的 `stale_response` 回来，就能确认之前的 `steer` 已经被 runner 处理；fake server 的 `error` 轮与 `text` 轮的最后一块改为等测试放开 `gate`（去掉了 `delayMs`）。
+- 记账：`pending` 与 `sent` 合并成一个 `Map<AgentMessage, boolean>`（值表示是否进入过请求），行为不变；`start(agent)` 移到发布 `run.started` 之前（契约写的是"从 run.started 起"）。runner-server 的 `steer` 去掉多余的 idle 分支（账本在 idle 时本来就返回 not_running），只保留一次 `error(...)` 调用。
+- 性质测试 P1 同时排除 `run_finished`；契约变更记录把 T24-3 行排在同日 T24-2 行之后；harness 返回值去掉没人用的 `root`、`runner`。
+
