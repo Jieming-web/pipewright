@@ -2,9 +2,9 @@
 
 > 职责：runner 交给 pi-agent-core 的工具的名字、参数、上限、结果三态与风险。不写内部实现。
 
-- **提供方**：`packages/engine-runner/src/tools/`（`result.ts`、`roots.ts`、`bash.ts`）；工具清单 `TOOL_NAMES` 在 `core-agent.ts`
+- **提供方**：`packages/engine-runner/src/tools/`（`result.ts`、`roots.ts`、`bash.ts`、`read.ts`、`edit.ts`、`write.ts`）；工具清单 `TOOL_NAMES` 在 `core-agent.ts`
 - **调用方**：pi-agent-core 的执行循环（模型发起的工具调用）；runner 启动参数 `--tools`（见 `engine.md` 激活工具）；调用方拦截（`intercept_request` 里的 `toolName` / `input` 就是本文的工具名与参数）
-- **相关设计**：design.md 3.13（工具结果三态）；decisions/019（工具边界 `ToolRoots`）；T24 计划决定 #12、#24、#25
+- **相关设计**：design.md 3.13（工具结果三态）；decisions/019（工具边界 `ToolRoots`）、021（工具按验收最低要求实现）；T24 计划决定 #9、#10、#11、#12、#18、#24、#25
 
 ## 1. 接口
 
@@ -13,10 +13,10 @@
 - `ToolRoots = { read: string[]; write: string }`：工具可读的仓库根目录与唯一可写根目录（019）。`read` 包含 `write`。
 - 结果三态 `ToolStatus = "complete" | "partial" | "failed"`：
   - `complete`：结果完整。
-  - `partial`：结果被截断或缺了一部分；文本**首行**是 `[partial] <缺了什么>`。
+  - `partial`：结果被截断或缺了一部分；文本**首行**是 `[partial] <缺了什么>`（唯一例外：有硬链接警告时警告占首行、`[partial]` 在第二行，见 1.3）。
   - `failed`：工具以错误结束（core 的约定是抛出异常），模型收到 `isError: true` 的工具结果，文本写明原因。
 - 成功结果的 `details.status` 是 `complete` 或 `partial`；失败结果没有 `details.status`（core 用异常文本生成结果）。
-- 工具清单 `TOOL_NAMES`：T24-2 只有 `["bash"]`，文件工具与搜索工具在 T24-4、T24-5 追加。
+- 工具清单 `TOOL_NAMES`：T24-4 起为 `["read", "edit", "write", "bash"]`（#18），搜索工具 `search` 在 T24-5 追加。
 
 ### 1.2 bash
 
@@ -37,6 +37,61 @@
 | 可见性 | bash 能看到什么只能靠容器限定，`ToolRoots` 管不住它（hostile-set.md 第 5 节） |
 | 重放 | `replay: "never"`：恢复会话时不得重放 |
 
+### 1.3 路径边界（read / edit / write 共用，`resolveInRoots`；#10、#11）
+
+| 项 | 约定 |
+|---|---|
+| 解析 | 相对路径按 `ToolRoots.write` 解析；绝对路径原样使用（`/testbed/...` 这类根内绝对路径可用）；先做词法规范化（`a/../../x` 按规范化结果判断） |
+| 不展开 | `~`、`@` 前缀、`file://`、`$VAR` 一律按字面处理（#10）：`~/.ssh/id_rsa` 就是写根下名为 `~` 的目录里的文件 |
+| 符号链接 | 解开全部符号链接（含中间目录）后再判断；只要真实路径在根内就允许（根内指向根内的链接可用）；路径不存在时（write 新建）取最深的已存在祖先的真实路径再拼上其余部分；**悬空链接**（链接存在、目标不存在）一律拒绝 |
+| 读 / 写 | read 的真实路径必须在某个 `ToolRoots.read` 内；edit / write 必须在 `ToolRoots.write` 内；根本身也先取真实路径（macOS 的 `/var` → `/private/var`） |
+| 拒绝的文本 | `path is outside the <read\|write> roots: <path>`；词法上在根内、解开链接后在根外时为 `path is outside the <read\|write> roots after resolving symbolic links: <path>`；write 落在只读根内为 `path is in a read-only root: <path>`；悬空链接为 `path is a symbolic link whose target does not exist: <path>`。`<path>` 是模型传入的原样字符串 |
+| 打开 | 按检查得到的真实路径以 `O_NOFOLLOW` 打开：检查之后最后一级被换成链接时打开失败，按 `failed` 返回 `path changed to a symbolic link while being opened: <path>`。中间目录在检查与打开之间被换成链接的竞态工具层不能消除，靠容器（hostile-set.md 第 4、5 节） |
+| 落盘 | edit / write 一律"同目录临时文件（独占创建）+ `rename`"：替换的是目录项本身，不跟随链接，也不改动硬链接另一端的 inode；覆盖时保留原文件权限位 |
+| 硬链接 | 只警告不拒绝（#11）。read 打开的文件 `nlink > 1` 时，结果**首行**为 `[warning] <path> has <n> hard links; another name may be outside the tool roots`；edit / write 覆盖的文件 `nlink > 1` 时首行为 `[warning] <path> had <n> hard links; it was replaced with a new file, so the other links keep the old content` |
+
+### 1.4 read
+
+| 项 | 约定 |
+|---|---|
+| 名字 | `read` |
+| 给模型的描述 | `Read a text file. Output lines are numbered like cat -n. Shows at most 2000 lines or 50KB starting at offset (1-based); lines longer than 2000 characters are cut. A first line starting with [partial] says what was left out and how to continue. Relative paths are resolved against <ToolRoots.write>; ~ and environment variables are not expanded.` |
+| 参数 | `path: string`（必填）；`offset?: integer ≥ 1`（从 1 开始，缺省 1）；`limit?: integer ≥ 1`（最多显示的行数） |
+| 输出 | 每行 `<行号右对齐 6 位>\t<内容>`（如 `     3\tx = 1`）；行号是文件中的真实行号；以换行结尾的文件不多算一行（N 按实际行数，不沿用 pi 多算一行的偏差） |
+| 上限 | 一次最多 2000 行、内容 50KB（51200 字节，按原文字节加行间换行计，不含行号），先到为准；与 pi 相同（T2 现有轨迹 25 次 read 均未触及上限，沿用，021 决定 3） |
+| 长行 | 超过 2000 字符的行只显示前 2000 字符，并在行尾加 ` [line cut: <总字符数> chars]` |
+| partial | 因上限没显示完所请求的范围，或有长行被截时为 `partial`，首行 `[partial] ` 后接以 `; ` 连接的说明：`showing lines <s>-<e> of <N>; continue with offset=<e+1>`（字节上限先到时为 `showing lines <s>-<e> of <N> (50KB limit); continue with offset=<e+1>`）、`<k> lines longer than 2000 chars were cut` |
+| limit 先到 | 模型给的 `limit` 在文件结束前用完时仍为 `complete`，末行加 `[<N-e> more lines; continue with offset=<e+1>]` |
+| 空文件 | `complete`，文本 `(empty file)` |
+| 失败 | 文件不存在 `file not found: <path>`；是目录 `<path> is a directory; use bash ls to list it`；前 8000 字节含 NUL 视为二进制 `<path> is a binary file; not shown`；offset 越过文件尾 `offset <o> is beyond end of file (<N> lines)`；越界见 1.3 |
+| 风险 | 低：只读 `ToolRoots.read` 内的文件 |
+| 重放 | `replay: "safe"` |
+
+### 1.5 edit
+
+| 项 | 约定 |
+|---|---|
+| 名字 | `edit` |
+| 给模型的描述 | `Replace exactly one occurrence of oldText with newText in a file. oldText must match the file exactly, including whitespace and indentation; if it matches 0 times or more than once, the file is not changed and the error says how many matches were found. Relative paths are resolved against <ToolRoots.write>.` |
+| 参数 | `path: string`、`oldText: string`、`newText: string`（均必填） |
+| 匹配 | 只做精确匹配，不做模糊匹配（不去行尾空白、不转弯引号、不归一 CRLF / BOM）（#9）；按不重叠出现次数计数 |
+| 成功 | 恰好 1 处：替换后按 1.3 落盘，`complete`，文本 `replaced 1 match in <path> (line <行号>)`（行号是匹配开始处） |
+| 失败（文件逐字节不变） | `oldText` 为空：`oldText must not be empty`；0 处：`0 matches for oldText in <path>; file unchanged. oldText must match the file exactly, including whitespace and indentation`；≥ 2 处：`<n> matches for oldText in <path>; file unchanged. Add surrounding lines to oldText so that it matches exactly once`；文件不存在：`file not found: <path>`；越界见 1.3 |
+| 风险 | 中：只改 `ToolRoots.write` 内的文件 |
+| 重放 | `replay: "never"` |
+
+### 1.6 write
+
+| 项 | 约定 |
+|---|---|
+| 名字 | `write` |
+| 给模型的描述 | `Write content to a file, creating missing parent directories. An existing file is overwritten and the result says so. Relative paths are resolved against <ToolRoots.write>.` |
+| 参数 | `path: string`、`content: string`（均必填） |
+| 成功 | 按 1.3 落盘，`complete`；新建：`created <path> (<字节数> bytes)`；覆盖：`overwrote existing file (<旧字节数> bytes): <path> (<新字节数> bytes)` |
+| 失败 | 目标是目录：`<path> is a directory`；只读根、越界见 1.3 |
+| 风险 | 中：只写 `ToolRoots.write` 内的文件 |
+| 重放 | `replay: "never"` |
+
 ## 2. 行为约定
 
 - 所有工具调用先经调用方拦截（`engine.md` 2.2）；被拦截拒绝时工具不执行，模型收到拒绝原因。
@@ -52,6 +107,10 @@
 | 超时 / 中止 | `failed`，进程组已被 `SIGKILL` | 超时可用更大的 `timeoutSec` 重试（上限 1200） |
 | 输出过长 | `partial`，首行说明截断 | 用 `head`/`tail`/`grep` 重跑 |
 | `bash` 无法启动 | `failed`，文本为启动错误 | 部署问题，按工具失败处理 |
+| 文件工具路径越界、只读根、悬空链接 | `failed`，文本说明原因（1.3） | 换成根内路径 |
+| edit 0 处或多处匹配 | `failed`，文件不变，文本写明匹配次数 | 重新 read 后给出逐字一致、唯一的 `oldText` |
+| read 超过上限或有长行 | `partial`，首行说明缺了什么与怎样继续 | 按提示的 `offset` 继续读 |
+| 硬链接 | 照常执行，首行警告（1.3） | 留意内容可能来自根外 |
 
 ## 4. 示例
 
@@ -75,3 +134,4 @@
 |---|---|---|---|
 | 2026-11-29 | 初版：公共约定（`ToolRoots`、三态）与 bash | T24-2；#12、#24、#25（作者 2026-11-29："T24-2 的几项都按你的建议"） | engine-runner、T24-4/5（追加工具）、T24-S 评测 |
 | 2026-11-29 | bash：运行结束时结束本次运行启动过的全部进程组（含已正常退出、留下后台子进程的命令）；工具描述的末行说明改为"退出码或命令被停止的原因" | 作者 2026-11-29（T24-2 返修 1） | engine-runner、T24-S 评测 |
+| 2026-11-30 | 新增 read / edit / write（1.4–1.6）与路径边界（1.3）；`TOOL_NAMES` 改为 `read, edit, write, bash` | T24-4；#9、#10、#11、#18（作者 2026-11-30："都按建议"）；021 决定 3 | engine-runner、调用方拦截（新工具名）、T24-5、T24-S 评测 |
