@@ -1,6 +1,6 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { ToolError, toolResult } from "./result.js";
-import { readReal, resolveInRoots, type ToolRoots } from "./roots.js";
+import { hardLinkWarning, pathHelp, readReal, resolveInRoots, type ToolRoots } from "./roots.js";
 
 // 与 pi 相同（T2 现有轨迹 25 次 read 均未触及，沿用；021 决定 3）
 const MAX_LINES = 2000;
@@ -14,7 +14,7 @@ export function createReadTool(roots: ToolRoots): AgentTool<object, Record<strin
   return {
     name: "read",
     label: "read",
-    description: `Read a text file. Output lines are numbered like cat -n. Shows at most ${MAX_LINES} lines or 50KB starting at offset (1-based); lines longer than ${MAX_LINE_CHARS} characters are cut. A first line starting with [partial] says what was left out and how to continue. Relative paths are resolved against ${roots.write}; ~ and environment variables are not expanded.`,
+    description: `Read a text file. Output lines are numbered like cat -n. Shows at most ${MAX_LINES} lines or 50KB starting at offset (1-based); lines longer than ${MAX_LINE_CHARS} characters are cut. A first line starting with [partial] says what was left out and how to continue. ${pathHelp(roots)}`,
     parameters: {
       type: "object",
       properties: {
@@ -33,9 +33,9 @@ export function createReadTool(roots: ToolRoots): AgentTool<object, Record<strin
 function read(roots: ToolRoots, { path, offset = 1, limit }: Params) {
   const { data, nlink } = readReal(resolveInRoots(roots, path, "read"), path);
   if (data.subarray(0, 8000).includes(0)) throw new ToolError(`${path} is a binary file; not shown`);
-  const head = nlink > 1 ? [`[warning] ${path} has ${nlink} hard links; another name may be outside the tool roots`] : []; // #11 只警告
+  const warn = nlink > 1 ? [hardLinkWarning(path, nlink, false)] : [];
   const s = data.toString("utf8");
-  if (!s) return toolResult("complete", [...head, "(empty file)"].join("\n"));
+  if (!s) return toolResult("complete", [...warn, "(empty file)"].join("\n"));
   const lines = s.split("\n");
   if (s.endsWith("\n")) lines.pop(); // 以换行结尾不多算一行（与 pi 不同）
   const total = lines.length;
@@ -61,7 +61,7 @@ function read(roots: ToolRoots, { path, offset = 1, limit }: Params) {
   const notes: string[] = [];
   if (end < want) notes.push(`showing lines ${offset}-${end} of ${total}${byBytes ? " (50KB limit)" : ""}; continue with offset=${end + 1}`);
   if (cut) notes.push(`${cut} lines longer than ${MAX_LINE_CHARS} chars were cut`);
-  if (notes.length) head.push(`[partial] ${notes.join("; ")}`);
+  const head = notes.length ? [`[partial] ${notes.join("; ")}`, ...warn] : warn; // [partial] 恒在首行（tools.md 1.1）
   if (end === want && want < total) out.push(`[${total - end} more lines; continue with offset=${end + 1}]`); // 模型给的 limit 先到
   return toolResult(notes.length ? "partial" : "complete", [...head, ...out].join("\n"));
 }

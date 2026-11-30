@@ -3,6 +3,10 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { join, relative } from "node:path";
+import { createEditTool } from "../../packages/engine-runner/src/tools/edit.js";
+import { createReadTool } from "../../packages/engine-runner/src/tools/read.js";
+import type { ToolRoots } from "../../packages/engine-runner/src/tools/roots.js";
+import { createWriteTool } from "../../packages/engine-runner/src/tools/write.js";
 
 export type Snap = Map<string, string>;
 
@@ -44,3 +48,14 @@ export const readJsonl = (p: string) => readFileSync(p, "utf-8").split("\n").fil
 /** pi 的 edit 参数是 `edits: [{oldText,newText}]`；我们的是单个 `oldText`/`newText`（T24-4 接口） */
 export const toOurArgs = (toolName: string, args: any) =>
   toolName === "edit" ? { path: args.path, oldText: args.edits[0].oldText, newText: args.edits[0].newText } : args;
+
+/** 直接调用我们的文件工具；失败（抛出）记为 isError，与 core 把异常包成 isError 结果一致 */
+export async function callTool(roots: ToolRoots, toolName: string, args: unknown) {
+  const make = { read: createReadTool, edit: createEditTool, write: createWriteTool }[toolName as "read" | "edit" | "write"];
+  try {
+    const r = await make(roots).execute("c", args as never);
+    return { isError: false, text: r.content.map((c) => (c as { text: string }).text).join("") };
+  } catch (e) {
+    return { isError: true, text: (e as Error).message };
+  }
+}

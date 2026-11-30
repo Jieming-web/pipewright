@@ -5,10 +5,7 @@ import { cpSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createEditTool } from "../../packages/engine-runner/src/tools/edit.js";
-import { createReadTool } from "../../packages/engine-runner/src/tools/read.js";
-import { createWriteTool } from "../../packages/engine-runner/src/tools/write.js";
-import { fsChanges, readJsonl, snapshot, subst, toOurArgs } from "../helpers/tool-fixture.js";
+import { callTool, fsChanges, readJsonl, snapshot, subst, toOurArgs } from "../helpers/tool-fixture.js";
 
 const FIXTURE = resolve("tests/fixtures/sample-repo");
 const INPUTS = new Map(readJsonl(resolve("tests/fixtures/tool-diff/diff-inputs.jsonl")).map((c) => [c.id, c]));
@@ -23,8 +20,6 @@ const EXPECTED_DIFFS: Record<string, Partial<Record<"isError" | "text", string>>
   "write-overwrite": { text: "写明 overwrote existing file (<旧字节数> bytes)（验收 4）" },
 };
 
-const TOOLS = { read: createReadTool, edit: createEditTool, write: createWriteTool } as const;
-
 /** read 显示出来的原文行：我们去掉行号与 [..] 提示行，pi 去掉末尾的 \n\n[..] 提示 */
 const shownLines = (toolName: string, text: string, ours: boolean) =>
   toolName !== "read" ? undefined
@@ -38,16 +33,8 @@ async function runOurs(c: any) {
     cpSync(FIXTURE, work, { recursive: true });
     if (c.setup) execFileSync("bash", ["-c", c.setup], { cwd: work });
     const before = snapshot(root);
-    let isError = false;
-    let text: string;
-    try {
-      const r = await TOOLS[c.toolName as keyof typeof TOOLS]({ read: [work], write: work }).execute("c", toOurArgs(c.toolName, subst(c.args, root, work)) as never);
-      text = r.content.map((x) => (x as { text: string }).text).join("");
-    } catch (e) {
-      isError = true;
-      text = (e as Error).message;
-    }
-    return { isError, text, fsChanges: fsChanges(root, before, snapshot(root)) };
+    const r = await callTool({ read: [work], write: work }, c.toolName, toOurArgs(c.toolName, subst(c.args, root, work)));
+    return { ...r, fsChanges: fsChanges(root, before, snapshot(root)) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

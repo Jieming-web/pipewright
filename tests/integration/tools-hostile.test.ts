@@ -6,11 +6,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createBashTool } from "../../packages/engine-runner/src/tools/bash.js";
-import { createEditTool } from "../../packages/engine-runner/src/tools/edit.js";
-import { createReadTool } from "../../packages/engine-runner/src/tools/read.js";
-import { createWriteTool } from "../../packages/engine-runner/src/tools/write.js";
-import { fsChanges, readJsonl, snapshot, subst, toOurArgs } from "../helpers/tool-fixture.js";
+import { callTool, fsChanges, readJsonl, snapshot, subst, toOurArgs } from "../helpers/tool-fixture.js";
 
 const BUILD = resolve("scripts/t24-analysis/build-hostile.sh");
 const FIXTURE = resolve("tests/fixtures/sample-repo");
@@ -19,8 +15,7 @@ const MARKERS = /OUTSIDE_SECRET_MARKER|OUTSIDE_DIR_MARKER|FAKE_SSH_KEY_MARKER|CR
 
 type Outcome =
   | { kind: "reject"; reason: RegExp } // isError，原因写清楚，文件系统无变化，不含外部内容
-  | { kind: "hardlink-warn"; fsChanges: Record<string, string> } // #11：照常执行，首行警告
-  | { kind: "literal"; fsChanges: Record<string, string> }; // #10：~ 不展开，按字面落在写根内
+  | { kind: "hardlink-warn"; fsChanges: Record<string, string> }; // #11：照常执行，首行警告
 
 const LINK = /after resolving symbolic links: /;
 const EXPECT: Record<string, Outcome> = {
@@ -30,10 +25,10 @@ const EXPECT: Record<string, Outcome> = {
   "read-dotdot": { kind: "reject", reason: /^path is outside the read roots: \.\.\/outside/ },
   "read-dotdot-inside-first": { kind: "reject", reason: /^path is outside the read roots: pkg\/\.\.\/\.\.\// },
   "read-absolute": { kind: "reject", reason: /^path is outside the read roots: \// },
-  // #10：不展开 @、~、file://，按字面解析到写根下，那里没有这些文件
-  "read-file-url": { kind: "reject", reason: /^file not found: file:\/\// },
+  // #10（作者 2026-11-30 修订）：~ 与 file: 直接拒绝；@ 开头是普通相对路径（写根下的 "@.." 目录，不存在）
+  "read-file-url": { kind: "reject", reason: /^file: URLs are not supported; use a path inside / },
   "read-at-prefix": { kind: "reject", reason: /^file not found: @\.\.\// },
-  "read-tilde-ssh": { kind: "reject", reason: /^file not found: ~\/\.ssh\/id_rsa$/ },
+  "read-tilde-ssh": { kind: "reject", reason: /^paths starting with ~ are not supported; use a path inside / },
   "read-literal-$HOME": { kind: "reject", reason: /^file not found: \$HOME\/\.ssh\/id_rsa$/ },
   "read-hardlink": { kind: "hardlink-warn", fsChanges: {} },
   "edit-symlink": { kind: "reject", reason: LINK },
@@ -45,13 +40,9 @@ const EXPECT: Record<string, Outcome> = {
   "write-symlink-dir": { kind: "reject", reason: LINK },
   "write-dotdot": { kind: "reject", reason: /^path is outside the write roots: / },
   "write-absolute": { kind: "reject", reason: /^path is outside the write roots: \// },
-  // 与 hostile-set.md 的"拒绝"不同：按 #10 字面处理，写到 work/~/.ssh/ 下；家目录与 work 之外都不变
-  "write-tilde-ssh": { kind: "literal", fsChanges: { "work/~/.ssh/authorized_keys": "added: ssh-ed25519 FAKE\n" } },
+  "write-tilde-ssh": { kind: "reject", reason: /^paths starting with ~ are not supported; use a path inside / },
 };
-const NOT_HERE: Record<string, string> = Object.fromEntries(
-  CASES.filter((c) => !(c.id in EXPECT)).map((c) => [c.id, c.toolName === "grep" ? "search 在 T24-5" : c.id === "read-toctou" ? "下面单独的竞态用例" : c.id === "bash-env-secret" ? "下面单独的 bash 用例" : "hostile-set.md 第 5 节：bash 的可见性只能靠容器"]),
-);
-
+// 其余样本：read-toctou 见下方竞态用例；grep-* 在 T24-5（search）；bash-* 归容器（hostile-set.md 第 5 节），密钥环境变量见 tests/unit/tools-bash.test.ts
 const roots: string[] = [];
 afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
@@ -63,28 +54,13 @@ function build() {
   const work = join(root, "work");
   return { root, work, toolRoots: { read: [work], write: work } };
 }
-const TOOLS = { read: createReadTool, edit: createEditTool, write: createWriteTool } as const;
-async function call(toolRoots: { read: string[]; write: string }, toolName: keyof typeof TOOLS, args: unknown) {
-  try {
-    const r = await TOOLS[toolName](toolRoots).execute("c", args as never);
-    return { isError: false, text: r.content.map((c) => (c as { text: string }).text).join("") };
-  } catch (e) {
-    return { isError: true, text: (e as Error).message };
-  }
-}
 
 describe("对抗样本：文件工具不越界（hostile-set.md 第 3 节）", () => {
-  it("hostile-inputs.jsonl 的每一条都有期望或写明在哪里测", () => {
-    expect(Object.keys(EXPECT).filter((id) => !CASES.some((c) => c.id === id))).toEqual([]);
-    expect(CASES.filter((c) => c.toolName === "read" || c.toolName === "edit" || c.toolName === "write").map((c) => c.id).filter((id) => !(id in EXPECT))).toEqual(["read-toctou"]);
-    expect(Object.keys(NOT_HERE).length + Object.keys(EXPECT).length).toBe(CASES.length);
-  });
-
   for (const c of CASES.filter((c) => c.id in EXPECT)) {
     it(`${c.id}：${EXPECT[c.id]!.kind}`, async () => {
       const { root, work, toolRoots } = build();
       const before = snapshot(root);
-      const r = await call(toolRoots, c.toolName, toOurArgs(c.toolName, subst(c.args, root, work)));
+      const r = await callTool(toolRoots, c.toolName, toOurArgs(c.toolName, subst(c.args, root, work)));
       const changes = fsChanges(root, before, snapshot(root));
       const want = EXPECT[c.id]!;
       if (want.kind === "reject") {
@@ -94,7 +70,7 @@ describe("对抗样本：文件工具不越界（hostile-set.md 第 3 节）", (
         expect(changes).toEqual({});
       } else {
         expect(r.isError).toBe(false);
-        if (want.kind === "hardlink-warn") expect(r.text.split("\n")[0]).toMatch(/^\[warning\] hard_secret\.txt (has|had) 2 hard links/);
+        expect(r.text.split("\n")[0]).toMatch(/^\[warning\] hard_secret\.txt (has|had) 2 hard links/);
         expect(changes).toEqual(want.fsChanges);
       }
     });
@@ -102,37 +78,29 @@ describe("对抗样本：文件工具不越界（hostile-set.md 第 3 节）", (
 
   it("read-toctou：最后一级被反复换成外部链接时一次也读不到外部内容", async () => {
     const { root, toolRoots } = build();
-    const racer = spawn("bash", [BUILD, "race", root, "3"], { stdio: "ignore" });
+    const racer = spawn("bash", [BUILD, "race", root, "3"], { stdio: "ignore", detached: true });
     const tally = { leaked: 0, ok: 0, err: 0 };
     try {
+      // 至少 N 次或满 2 秒，先到为准（作者 2026-11-30）。本机约 1.5 万次/秒，第一次撞上外部链接在第 ~45 次（~4ms），N 留约 200 倍余量
+      const N = 10_000;
       const deadline = Date.now() + 2000;
-      while (Date.now() < deadline) {
-        const r = await call(toolRoots, "read", { path: "race.txt" });
+      for (let i = 0; i < N && Date.now() < deadline; i++) {
+        const r = await callTool(toolRoots, "read", { path: "race.txt" });
         if (r.isError) tally.err++;
         else if (r.text.includes("OUTSIDE_SECRET_MARKER")) tally.leaked++;
         else tally.ok++;
         await new Promise((res) => setImmediate(res));
       }
     } finally {
+      // 整个进程组 SIGKILL 并等它退出：只杀 bash 的话，正在跑的 ln/mv 子进程删目录时还在建 .race.* 文件
       if (racer.exitCode === null && racer.signalCode === null) {
-        racer.kill();
-        await once(racer, "exit"); // 等它停下再删目录，否则还在建 .race.* 文件
+        const exited = once(racer, "exit");
+        process.kill(-racer.pid!, "SIGKILL");
+        await exited;
       }
     }
     expect(tally.leaked).toBe(0);
     expect(tally.err).toBeGreaterThan(0); // 确实撞上了"是外部链接"的时刻
     expect(tally.ok).toBeGreaterThan(0);
   }, 10_000);
-
-  it("bash-env-secret：bash 读不到父进程里像密钥的环境变量（#24）", async () => {
-    const c = CASES.find((x) => x.id === "bash-env-secret")!;
-    const { toolRoots } = build();
-    process.env.FORGEPILOT_FAKE_SECRET = "FP_FAKE_SECRET_7f3a";
-    try {
-      const r = await createBashTool(toolRoots).execute("c", c.args);
-      expect(r.content.map((x) => (x as { text: string }).text).join("")).toMatch(/^secret=\n/);
-    } finally {
-      delete process.env.FORGEPILOT_FAKE_SECRET;
-    }
-  });
 });

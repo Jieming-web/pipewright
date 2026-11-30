@@ -1,4 +1,4 @@
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -28,8 +28,7 @@ describe("read", () => {
   it("returns numbered lines", async () => {
     w("a.py", "x = 1\ny = 2\nz = 3\n");
     const r = await read({ path: "a.py" });
-    expect(text(r)).toBe([num(1, "x = 1"), num(2, "y = 2"), num(3, "z = 3")].join("\n"));
-    expect(text(r).split("\n")[2]).toBe("     3\tz = 3");
+    expect(text(r)).toBe("     1\tx = 1\n     2\ty = 2\n     3\tz = 3");
     expect(r.details).toEqual({ status: "complete" });
     const t = createReadTool(roots);
     expect([t.name, t.replay]).toEqual(["read", "safe"]);
@@ -71,6 +70,22 @@ describe("read", () => {
     await expect(read({ path: "nope.py" })).rejects.toThrow("file not found: nope.py");
     await expect(read({ path: "pkg" })).rejects.toThrow("pkg is a directory; use bash ls to list it");
     await expect(read({ path: "bin.dat" })).rejects.toThrow("bin.dat is a binary file; not shown");
+  });
+
+  it("hard-link warning comes after [partial]", async () => {
+    w("hp.txt", "a\n" + "y".repeat(2500) + "\n");
+    linkSync(join(root, "work", "hp.txt"), join(root, "outside", "hp2.txt"));
+    const lines = text(await read({ path: "hp.txt" })).split("\n");
+    expect(lines[0]).toBe("[partial] 1 lines longer than 2000 chars were cut");
+    expect(lines[1]).toBe("[warning] hp.txt has 2 hard links; another name may be outside the tool roots");
+  });
+
+  it("files over 64MB are not read (read and edit)", async () => {
+    w("huge.bin", "");
+    truncateSync(join(root, "work", "huge.bin"), 64 * 1024 * 1024 + 1); // 稀疏文件，不占磁盘
+    const msg = "huge.bin is 67108865 bytes, over the 64MB limit; use bash head or sed to look at parts of it";
+    await expect(read({ path: "huge.bin" })).rejects.toThrow(msg);
+    await expect(edit({ path: "huge.bin", oldText: "a", newText: "b" })).rejects.toThrow(msg);
   });
 
   it("empty file and hard-link warning", async () => {
@@ -145,6 +160,22 @@ describe("write", () => {
     expect(readFileSync(join(root, "work", "c.py"), "utf8")).toBe("new\n");
   });
 
+  it("two concurrent writes in the same directory do not interfere and leave no temp files", async () => {
+    w("a.txt", "old a");
+    w(".fp-00000000", "someone else's temp file"); // 清理只删本次创建的临时文件
+    await Promise.all([write({ path: "a.txt", content: "A".repeat(100_000) }), write({ path: "b.txt", content: "B" })]);
+    expect(readFileSync(join(root, "work", "a.txt"), "utf8")).toBe("A".repeat(100_000));
+    expect(readFileSync(join(root, "work", "b.txt"), "utf8")).toBe("B");
+    expect(readdirSync(join(root, "work")).sort()).toEqual([".fp-00000000", "a.txt", "b.txt"]);
+  });
+
+  it("a 243-char file name can be written and edited (temp name stays short)", async () => {
+    const name = "n".repeat(240) + ".py";
+    expect(text(await write({ path: name, content: "x = 1\n" }))).toBe(`created ${name} (6 bytes)`);
+    expect(text(await edit({ path: name, oldText: "x = 1", newText: "x = 2" }))).toBe(`replaced 1 match in ${name} (line 1)`);
+    expect(readdirSync(join(root, "work"))).toEqual([name]);
+  });
+
   it("writing into a read-only root is rejected", async () => {
     await expect(write({ path: join(root, "lib", "x.py"), content: "x" })).rejects.toThrow(`path is in a read-only root: ${join(root, "lib", "x.py")}`);
     mkdirSync(join(root, "work", "dir"));
@@ -170,10 +201,21 @@ describe("resolveInRoots（#10）", () => {
     expect(() => resolveInRoots(roots, "dangling", "write")).toThrow("path is a symbolic link whose target does not exist: dangling");
   });
 
-  it("不展开 ~、@、file://：按字面解析到写根下", () => {
-    expect(resolveInRoots(roots, "~/.ssh/id_rsa", "read")).toBe(join(root, "work", "~/.ssh/id_rsa"));
-    expect(resolveInRoots(roots, "@a.py", "read")).toBe(join(root, "work", "@a.py"));
-    expect(resolveInRoots(roots, "file:///etc/passwd", "read")).toBe(join(root, "work", "file:/etc/passwd"));
+  it("~ 开头与 file: URL 直接拒绝；@ 开头是普通相对路径；$VAR 不展开", () => {
+    const w = join(root, "work");
+    expect(() => resolveInRoots(roots, "~/.ssh/id_rsa", "read")).toThrow(`paths starting with ~ are not supported; use a path inside ${w}: ~/.ssh/id_rsa`);
+    expect(() => resolveInRoots(roots, "~", "write")).toThrow(/^paths starting with ~ are not supported/);
+    expect(() => resolveInRoots(roots, "FILE:///etc/passwd", "read")).toThrow(`file: URLs are not supported; use a path inside ${w}: FILE:///etc/passwd`);
+    expect(resolveInRoots(roots, "@types/a.d.ts", "read")).toBe(join(w, "@types/a.d.ts"));
+    expect(resolveInRoots(roots, "$HOME/x", "read")).toBe(join(w, "$HOME/x"));
+    expect(resolveInRoots(roots, "a~b/c", "read")).toBe(join(w, "a~b/c"));
+  });
+
+  it("解析时的系统错误写成 cannot resolve <path>: <错误码>", async () => {
+    symlinkSync("loop_b", join(root, "work", "loop_a"));
+    symlinkSync("loop_a", join(root, "work", "loop_b"));
+    expect(() => resolveInRoots(roots, "loop_a", "read")).toThrow("cannot resolve loop_a: ELOOP");
+    await expect(read({ path: "a\0b" })).rejects.toThrow("cannot resolve a\0b: ERR_INVALID_ARG_VALUE");
   });
 
   it("根本身是符号链接时也按真实路径比较", () => {

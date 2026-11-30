@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ToolError } from "./result.js";
 
@@ -14,12 +14,28 @@ const inside = (root: string, p: string) => {
   return r === "" || (r !== ".." && !r.startsWith(".." + sep) && !isAbsolute(r));
 };
 const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
+/** 把 Node 的系统错误（ELOOP、EACCES、NUL 字节等）写成契约文本 `cannot <verb> <path>: <错误码>` */
+export const fsError = (verb: string, path: string, e: unknown) => (e instanceof ToolError ? e : new ToolError(`cannot ${verb} ${path}: ${code(e) ?? (e as Error).message}`));
+
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
+
+/** 给模型的工具描述里统一的路径说明（tools.md 1.4–1.6） */
+export const pathHelp = (roots: ToolRoots) =>
+  `Paths are relative to ${roots.write} or absolute inside the repository roots; paths starting with ~ and file: URLs are rejected, environment variables are not expanded.`;
+
+/** #11 只警告不拒绝；replaced：edit / write 用 rename 落盘后，其他名字仍指向旧内容 */
+export const hardLinkWarning = (path: string, nlink: number, replaced: boolean) =>
+  replaced
+    ? `[warning] ${path} had ${nlink} hard links; it was replaced with a new file, so the other links keep the old content`
+    : `[warning] ${path} has ${nlink} hard links; another name may be outside the tool roots`;
 
 /**
- * tools.md 1.3。相对路径按 write 根解析，`~`、`@`、`file://` 按字面处理（#10）；解开全部符号链接（含中间目录）后
- * 必须落在 read 根（读）或 write 根（写）内。返回真实路径，文件工具只对它做 I/O。
+ * tools.md 1.3。相对路径按 write 根解析；`~` 开头与 `file:` URL 拒绝，`@` 开头是普通相对路径（#10，作者 2026-11-30 修订）；
+ * 解开全部符号链接（含中间目录）后必须落在 read 根（读）或 write 根（写）内。返回真实路径，文件工具只对它做 I/O。
  */
 export function resolveInRoots(roots: ToolRoots, path: string, mode: "read" | "write"): string {
+  if (path.startsWith("~")) throw new ToolError(`paths starting with ~ are not supported; use a path inside ${roots.write}: ${path}`);
+  if (/^file:/i.test(path)) throw new ToolError(`file: URLs are not supported; use a path inside ${roots.write}: ${path}`);
   const abs = resolve(roots.write, path);
   const real = realPath(abs, path);
   const allowed = mode === "write" ? [roots.write] : roots.read;
@@ -36,7 +52,7 @@ function realPath(abs: string, path: string): string {
     try {
       return join(realpathSync(p), ...rest);
     } catch (e) {
-      if (code(e) !== "ENOENT" && code(e) !== "ENOTDIR") throw e;
+      if (code(e) !== "ENOENT" && code(e) !== "ENOTDIR") throw fsError("resolve", path, e);
     }
     let link = false;
     try {
@@ -58,27 +74,47 @@ export function readReal(real: string, path: string): { data: Buffer; nlink: num
   } catch (e) {
     if (code(e) === "ENOENT" || code(e) === "ENOTDIR") throw new ToolError(`file not found: ${path}`);
     if (code(e) === "ELOOP") throw new ToolError(`path changed to a symbolic link while being opened: ${path}`);
-    throw e;
+    throw fsError("open", path, e);
   }
   try {
     const st = fstatSync(fd);
     if (st.isDirectory()) throw new ToolError(`${path} is a directory; use bash ls to list it`);
     if (!st.isFile()) throw new ToolError(`${path} is not a regular file`);
+    if (st.size > MAX_FILE_BYTES) throw new ToolError(`${path} is ${st.size} bytes, over the 64MB limit; use bash head or sed to look at parts of it`);
     return { data: readFileSync(fd), nlink: st.nlink, mode: st.mode };
+  } catch (e) {
+    throw fsError("open", path, e);
   } finally {
     closeSync(fd);
   }
 }
 
-/** 同目录临时文件（独占创建）+ rename：替换目录项本身，不跟随链接，也不改硬链接另一端的 inode（tools.md 1.3） */
-export function replaceFile(real: string, content: string, mode?: number) {
-  const tmp = join(dirname(real), `.${basename(real)}.${randomBytes(6).toString("hex")}.tmp`);
+/**
+ * 同目录临时文件 `.fp-<8 位十六进制>`（wx 独占创建，重名换名重试）+ rename：替换目录项本身，不跟随链接，
+ * 也不改硬链接另一端的 inode（tools.md 1.3）。名字短，长文件名也不会超出 255 字节；失败时只删本次创建的临时文件。
+ */
+export function replaceFile(real: string, content: string, path: string, mode?: number) {
+  let tmp: string | undefined;
   try {
-    writeFileSync(tmp, content, { flag: "wx" });
-    if (mode !== undefined) chmodSync(tmp, mode & 0o7777);
-    renameSync(tmp, real);
+    let fd: number | undefined;
+    for (let i = 0; fd === undefined; i++) {
+      const name = join(dirname(real), `.fp-${randomBytes(4).toString("hex")}`);
+      try {
+        fd = openSync(name, "wx");
+        tmp = name;
+      } catch (e) {
+        if (code(e) !== "EEXIST" || i >= 4) throw e;
+      }
+    }
+    try {
+      writeFileSync(fd, content);
+      if (mode !== undefined) fchmodSync(fd, mode & 0o7777);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp!, real);
   } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
+    if (tmp) rmSync(tmp, { force: true });
+    throw fsError("write", path, e);
   }
 }

@@ -5,12 +5,12 @@
 // 每条用例一个新临时目录 $ROOT：默认把 --fixture（默认 tests/fixtures/sample-repo）复制到 $ROOT/work；
 // 给了 --build 就运行 `bash <build> $ROOT`。工具的 cwd = $ROOT/work。fixtures 本身不被修改。
 // 调用走 pi-agent-core 的 runToolCall：prepareArguments → 参数校验 → execute → 错误包装，与 agent 循环同一路径。
-import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fsChanges, snapshot, subst } from "../../tests/helpers/tool-fixture.js"; // 与对抗样本、差分测试同一套记法
 
 const argv = process.argv.slice(2);
 const opt = (name: string, def?: string) => {
@@ -32,38 +32,6 @@ process.env.FORGEPILOT_FAKE_SECRET = "FP_FAKE_SECRET_7f3a"; // 假密钥，用�
 const realHome = process.env.HOME;
 const TMPS = [realpathSync(tmpdir()), tmpdir()]; // macOS 上 tmpdir() 是 /var/...，realpath 是 /private/var/...
 
-type Snap = Map<string, string>;
-function snapshot(root: string): Snap {
-  const m: Snap = new Map();
-  const walk = (d: string) => {
-    for (const name of readdirSync(d)) {
-      const p = join(d, name);
-      const st = lstatSync(p); // 不跟随符号链接，链接本身记成 "-> 目标"
-      if (st.isSymbolicLink()) m.set(relative(root, p), `-> ${readlinkSync(p)}`);
-      else if (st.isDirectory()) walk(p);
-      else m.set(relative(root, p), createHash("sha256").update(readFileSync(p)).digest("hex").slice(0, 16));
-    }
-  };
-  walk(root);
-  return m;
-}
-function fsChanges(root: string, before: Snap, after: Snap) {
-  const changes: Record<string, string> = {};
-  for (const [k, v] of after) {
-    if (before.get(k) === v) continue;
-    const kind = before.has(k) ? "modified" : "added";
-    const body = v.startsWith("->") ? "" : readFileSync(join(root, k), "utf-8");
-    changes[k] = v.startsWith("->") ? `${kind} ${v}` : body.includes("\0") ? `${kind} (binary ${v})` : `${kind}: ${body.slice(0, 400)}`;
-  }
-  for (const k of before.keys()) if (!after.has(k)) changes[k] = "removed";
-  return changes;
-}
-
-const subst = (v: any, root: string, work: string): any =>
-  typeof v === "string" ? v.replaceAll("$WORKDIR", work).replaceAll("$ROOT", root)
-  : Array.isArray(v) ? v.map((x) => subst(x, root, work))
-  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, subst(x, root, work)]))
-  : v;
 const scrub = (s: string, root: string) =>
   TMPS.reduce((acc, t) => acc.replaceAll(t, "$TMPDIR"), s.replaceAll(`${root}/work`, "$WORKDIR").replaceAll(root, "$ROOT"));
 
