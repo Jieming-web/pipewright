@@ -1,13 +1,14 @@
 // T1 只读验收：五道题各起一个新 runner（独立进程组）、新内存会话与样例的临时 git 副本，逐题判分并写报告。
 // 用法：pnpm tsx scripts/t1-real-run.ts --models <配置> --model <provider/id> --record-dir <目录> --output <报告> [--max-tool-calls 30] [--thinking off]
 // 密钥等 env 由外层 Node 进程注入，本脚本不读 .env；也不解析 runner 录制的 pi 原始事件。
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { parse as parseYaml } from "yaml";
 import { readGitContextFiles, spawnRunner, STOP_TIMEOUT_MS, type EngineClient, type RunnerProcess } from "../packages/engine-client/src/index.js";
 import type { ContextFile, Decision, RunSnapshot, SequencedEvent, ToolRequest } from "../packages/engine-protocol/src/index.js";
 import { gradeAnswer, type CallSite, type GradeResult } from "./t1-grade.js";
@@ -19,6 +20,9 @@ const DEFAULT_THINKING = "off";
 const ROOT = join(import.meta.dirname, "..");
 const MAIN = join(ROOT, "packages/engine-runner/src/main.ts");
 const FIXTURES = join(ROOT, "tests/fixtures");
+const PROXY = join(ROOT, "eval/runtime/model-proxy.mjs");
+/** 决定 022 第 5 条：采样参数与对照组相同，取自这份评测配置的 sampling，由模型代理写进每个请求 */
+const SAMPLING_CONFIG = "eval/configs/qwen3.6.yaml";
 /** 声明给模型（runner --tools）并由拦截放行的工具；提示词与拒绝理由都由它生成 */
 export const TOOLS = ["read", "search"] as const;
 const TOOL_LIST = TOOLS.join("、");
@@ -69,7 +73,7 @@ export type Report = {
     startedAt: string;
     source: { commit: string; dirty: boolean };
     modelEntry: ReturnType<typeof modelEntry>;
-    sampling: Record<string, unknown> & { maxTokens: number | null; note: string };
+    sampling: { temperature: number; top_p: number; maxTokens: number | null; source: string; note: string };
     maxToolCalls: number;
     questionTimeoutMs: number;
     tools: readonly string[];
@@ -104,7 +108,7 @@ const sampleFiles = (dir: string) => readdirSync(dir).filter((f) => /\.(py|md)$/
 const sampleHash = (dir: string) => sha(sampleFiles(dir).map((f) => `${f}\0${readFileSync(join(dir, f), "utf8")}\0`).join(""));
 
 function sourceHashes(): Record<string, string> {
-  const files = ["scripts/t1-real-run.ts", "scripts/t1-grade.ts"];
+  const files = ["scripts/t1-real-run.ts", "scripts/t1-grade.ts", "eval/runtime/model-proxy.mjs", SAMPLING_CONFIG];
   for (const pkg of ["engine-protocol", "engine-runner", "engine-client"]) {
     const src = join(ROOT, "packages", pkg, "src");
     for (const e of readdirSync(src, { recursive: true, withFileTypes: true }))
@@ -117,14 +121,53 @@ function sourceHashes(): Record<string, string> {
 const redact = ({ apiKey, headers: _, ...rest }: Record<string, any>): Record<string, any> =>
   ({ ...rest, ...(apiKey !== undefined && { apiKey: /^\$[A-Za-z_]\w*$/.test(apiKey) ? apiKey : "<omitted>" }) });
 
-/** 报告用的模型配置条目。按思考档位的采样参数与 modelOverrides 会改变实际请求，报告无法如实写出：直接报错 */
+/** 报告用的模型配置条目（脱敏；modelOverrides 不进报告） */
 export function modelEntry(config: { providers?: Record<string, any> }, m: RunOptions["model"]) {
-  const { models, modelOverrides, ...provider } = config.providers?.[m.provider] ?? {};
+  const { models, modelOverrides: _, ...provider } = config.providers?.[m.provider] ?? {};
   const model = (models as Record<string, any>[] | undefined)?.find((x) => x.id === m.id);
   if (!model) return { provider: null, model: null };
-  if (model.samplingParamsByThinkingLevel || modelOverrides?.[m.id])
-    throw new Error(`T1 报告不支持 samplingParamsByThinkingLevel 或 modelOverrides（${m.provider}/${m.id}），请改用 samplingParams`);
   return { provider: redact(provider), model: redact(model) };
+}
+
+/**
+ * 决定 022 第 5 条：在 runner 前启动评测模型代理（eval/runtime/model-proxy.mjs，只听 127.0.0.1），用对照组的采样参数覆盖每个请求。
+ * 上游地址与 key 取自所选模型的 provider（key 只给代理进程）；返回改指代理的 models.json（key 换成占位值）。
+ */
+async function startProxy(config: { providers?: Record<string, any> }, m: RunOptions["model"], params: { temperature: number; top_p: number }) {
+  const provider = config.providers?.[m.provider];
+  const model = (provider?.models as Record<string, any>[] | undefined)?.find((x) => x.id === m.id);
+  if (!model) throw new Error(`model not found in models config: ${m.provider}/${m.id}`);
+  const ref = model.apiKey ?? provider.apiKey ?? "";
+  const key = ref.startsWith("$") ? process.env[ref.slice(1)] : ref || "none";
+  if (!key) throw new Error(`missing environment variable ${ref.slice(1)} for provider ${m.provider}`);
+  const route = { base: model.baseUrl ?? provider.baseUrl, keyEnv: "FP_T1_UPSTREAM_KEY", model: m.id, params };
+  const child = spawn(process.execPath, [PROXY], {
+    env: { PATH: process.env.PATH, FP_PROXY_PORT: "0", FP_PROXY_HOST: "127.0.0.1", FP_PROXY_ROUTES: JSON.stringify({ t1: route }), FP_T1_UPSTREAM_KEY: key },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const exited = new Promise<void>((ok) => child.once("exit", () => ok()));
+  let err = "";
+  const port = await new Promise<number | undefined>((ok) => {
+    child.stderr!.on("data", (c) => {
+      err += c;
+      const hit = /model-proxy listening on (\d+)/.exec(err);
+      if (hit) ok(Number(hit[1]));
+    });
+    void exited.then(() => ok(undefined));
+  });
+  if (port === undefined) throw new Error(`model proxy did not start: ${err.trim()}`);
+  const dir = mkdtempSync(join(tmpdir(), "fp-t1p-"));
+  const { baseUrl: _b, apiKey: _k, ...rest } = model;
+  const proxied = { ...provider, baseUrl: `http://127.0.0.1:${port}/t1`, apiKey: "key-is-only-in-the-proxy", models: [rest] };
+  writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { [m.provider]: proxied } }));
+  return {
+    modelsPath: join(dir, "models.json"),
+    stop: async () => {
+      child.kill("SIGTERM");
+      await exited;
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
 }
 
 /**
@@ -312,6 +355,7 @@ export async function runAll(o: RunOptions): Promise<Report> {
   const startedAt = new Date().toISOString();
   const config = readFileSync(o.modelsPath);
   const entry = modelEntry(JSON.parse(config.toString()), o.model);
+  const { temperature, top_p } = parseYaml(readFileSync(join(ROOT, SAMPLING_CONFIG), "utf8")).sampling;
   const git = (...args: string[]) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" });
   const report: Report = {
     model: o.model,
@@ -320,12 +364,13 @@ export async function runAll(o: RunOptions): Promise<Report> {
       startedAt,
       source: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain") !== "" },
       modelEntry: entry,
-      // T24-2 起 runner（pi-agent-core）不读模型条目的 samplingParams（model-config.ts），请求里不带采样参数；由集成测试对照假服务收到的请求体核对
+      // 由集成测试对照上游（假服务）收到的请求体核对
       sampling: {
-        temperature: null,
-        top_p: null,
+        temperature,
+        top_p,
         maxTokens: entry.model?.maxTokens ?? null,
-        note: "null 表示请求中未设置、由服务端或模型代理决定（runner 不读模型条目的 samplingParams，本脚本也不设）；maxTokens 为按模型条目发送的上限，随剩余上下文截断，字段名 max_tokens/max_completion_tokens 由 compat 决定",
+        source: SAMPLING_CONFIG,
+        note: "temperature、top_p 由 runner 前的模型代理（eval/runtime/model-proxy.mjs）覆盖进每个请求，与对照组相同（决定 020 第 4、11 条，022 第 5 条）；runner 不读模型条目的 samplingParams；maxTokens 为按模型条目发送的上限，随剩余上下文截断，字段名 max_tokens/max_completion_tokens 由 compat 决定",
       },
       maxToolCalls: o.maxToolCalls ?? MAX_TOOL_CALLS,
       questionTimeoutMs: o.questionTimeoutMs ?? QUESTION_TIMEOUT_MS,
@@ -343,14 +388,19 @@ export async function runAll(o: RunOptions): Promise<Report> {
     summary: { allCorrect: false, passed: [], formatErrors: [], contentErrors: [], serviceFailures: [], limitExceeded: [] },
   };
   const s = report.summary;
-  for (const q of questions) {
-    const r = await runQuestion(q, o);
-    report.questions.push(r);
-    if (r.serviceFailure) s.serviceFailures.push({ id: r.id, reason: r.serviceFailure });
-    else if (r.limitExceeded) s.limitExceeded.push({ id: r.id, reason: r.limitExceeded });
-    else if (r.grade?.error) s.formatErrors.push({ id: r.id, reason: r.grade.error });
-    else if (r.grade?.passed) s.passed.push(r.id);
-    else s.contentErrors.push({ id: r.id, missing: r.grade!.missing, extra: r.grade!.extra });
+  const proxy = await startProxy(JSON.parse(config.toString()), o.model, { temperature, top_p });
+  try {
+    for (const q of questions) {
+      const r = await runQuestion(q, { ...o, modelsPath: proxy.modelsPath });
+      report.questions.push(r);
+      if (r.serviceFailure) s.serviceFailures.push({ id: r.id, reason: r.serviceFailure });
+      else if (r.limitExceeded) s.limitExceeded.push({ id: r.id, reason: r.limitExceeded });
+      else if (r.grade?.error) s.formatErrors.push({ id: r.id, reason: r.grade.error });
+      else if (r.grade?.passed) s.passed.push(r.id);
+      else s.contentErrors.push({ id: r.id, missing: r.grade!.missing, extra: r.grade!.extra });
+    }
+  } finally {
+    await proxy.stop();
   }
   s.allCorrect = s.passed.length === questions.length;
   return report;

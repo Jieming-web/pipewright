@@ -47,11 +47,9 @@ afterEach(async () => {
   }
 });
 
-async function fake(turns: ScriptedTurn[], samplingParams?: object) {
+async function fake(turns: ScriptedTurn[]) {
   server = await startFakeOpenAIServer(turns);
-  const config = fakeModelsJson(server.baseUrl) as { providers: { fake: { models: object[] } } };
-  if (samplingParams) Object.assign(config.providers.fake.models[0]!, { samplingParams });
-  writeFileSync(p("model/models.json"), JSON.stringify(config));
+  writeFileSync(p("model/models.json"), JSON.stringify(fakeModelsJson(server.baseUrl)));
 }
 const opts = (o: Partial<Parameters<typeof runAll>[0]> = {}) => ({ modelsPath: p("model/models.json"), model: MODEL, recordDir: p("records"), ...o });
 /** 模型实际看到的全部文本：各条消息的内容（含工具结果）拼接 */
@@ -83,8 +81,7 @@ describe.sequential("t1-real-run：五题隔离与证据", () => {
     for (const f of readdirSync(join(FX, "sample-repo")).filter((f) => /\.(py|md)$/.test(f))) copyFileSync(join(FX, "sample-repo", f), p("sample", f));
     const rules = "RULE-MARKER-7f3a: answer precisely.\n";
     writeFileSync(p("sample/AGENTS.md"), rules);
-    // 模型条目带 samplingParams：T24-2 起 runner 不读它，请求里没有；报告须如实写出未设置
-    await fake(Qs.flatMap((q) => readThenAnswer(q, JSON.stringify(q.answers))), { temperature: 0.2 });
+    await fake(Qs.flatMap((q) => readThenAnswer(q, JSON.stringify(q.answers))));
 
     const report: Report = await runAll(opts({ sampleDir: p("sample") }));
 
@@ -163,10 +160,11 @@ describe.sequential("t1-real-run：五题隔离与证据", () => {
     expect(c.thinking).toBe("off"); // 未给 --thinking：默认关闭
     expect(c.grep).toMatch(/^grep \((BSD|GNU) grep/);
     expect(c.questionTimeoutMs).toBe(120_000);
-    // 报告写的采样参数与假服务收到的请求体一致：未设置的字段请求里确实没有
-    expect(c.sampling).toMatchObject({ temperature: null, top_p: null, maxTokens: cfg.models[0].maxTokens });
+    // 决定 022 第 5 条：runner 前的模型代理注入对照组的采样参数（eval/configs/qwen3.6.yaml）；报告与上游（假服务）收到的请求体一致
+    expect(c.sampling).toMatchObject({ temperature: 1.0, top_p: 0.95, maxTokens: cfg.models[0].maxTokens, source: "eval/configs/qwen3.6.yaml" });
     for (const req of server!.requests as Record<string, unknown>[]) {
-      expect(Object.keys(req).sort()).toEqual(["max_completion_tokens", "messages", "model", "stream", "stream_options", "tools"]);
+      expect(Object.keys(req).sort()).toEqual(["max_completion_tokens", "messages", "model", "stream", "stream_options", "temperature", "tools", "top_p"]);
+      expect([req.temperature, req.top_p]).toEqual([c.sampling.temperature, c.sampling.top_p]);
       expect(req.max_completion_tokens).toBe(c.sampling.maxTokens);
     }
     expect(report.modelsConfigSha256).toBe(sha(readFileSync(p("model/models.json"))));

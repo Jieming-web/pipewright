@@ -6,6 +6,7 @@
 //                    "params": {"temperature": 1.0, "top_p": 0.95}}}（params 可选，转发时覆盖请求体里的这两个字段：
 //                    pi 1.5.1 不发 top_p，见 T2 计划 Task 7）
 //   FP_PROXY_PORT    监听端口，默认 8080（0 为随机端口，测试用）
+//   FP_PROXY_HOST    监听地址，默认 0.0.0.0（容器内）；在开发机上跑时设 127.0.0.1，免得局域网借用 key（T1 真实运行，决定 022）
 // 只放行 POST /<route>/chat/completions，其余 404。改写 model，删除联网搜索类参数与非 function 工具，
 // 丢弃客户端的 authorization 改用路由的 key；响应按流原样回传，不缓冲。
 // stdout 每个请求一行 JSON 日志（不含请求内容与 key）；stderr 只写启动信息与启动错误。
@@ -157,7 +158,7 @@ const server = createServer((req, res) => {
   });
 });
 
-server.listen(Number(process.env.FP_PROXY_PORT ?? 8080), "0.0.0.0", () => {
+server.listen(Number(process.env.FP_PROXY_PORT ?? 8080), process.env.FP_PROXY_HOST ?? "0.0.0.0", () => {
   process.stderr.write(`model-proxy listening on ${server.address().port}\n`);
 });
 

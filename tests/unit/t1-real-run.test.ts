@@ -147,18 +147,14 @@ describe("运行条件：模型配置条目", () => {
     const e = modelEntry({ providers: { a: { models: [{ id: "m1", apiKey: "sk-model-literal" }] } } }, { provider: "a", id: "m1" });
     expect(e.model).toEqual({ id: "m1", apiKey: "<omitted>" });
   });
-  it("samplingParamsByThinkingLevel 或 modelOverrides 中有所选模型：报告不支持，直接报错", () => {
-    const byLevel = { providers: { a: { models: [{ id: "m1", samplingParamsByThinkingLevel: { off: { temperature: 0 } } }] } } };
-    const override = { providers: { a: { models: [{ id: "m1" }], modelOverrides: { m1: { maxTokens: 2 } } } } };
-    expect(() => modelEntry(byLevel, { provider: "a", id: "m1" })).toThrow(/samplingParamsByThinkingLevel/);
-    expect(() => modelEntry(override, { provider: "a", id: "m1" })).toThrow(/modelOverrides/);
-    // 别的模型的 override 不影响，也不进报告
-    const other = { providers: { a: { models: [{ id: "m1" }], modelOverrides: { m9: { headers: { k: "secret-o" } } } } } };
-    expect(JSON.stringify(modelEntry(other, { provider: "a", id: "m1" }))).not.toMatch(/secret|m9/);
+  it("modelOverrides 不进报告（runner 不读它，采样参数由代理注入）", () => {
+    const other = { providers: { a: { models: [{ id: "m1" }], modelOverrides: { m1: { headers: { k: "secret-o" } } } } } };
+    expect(JSON.stringify(modelEntry(other, { provider: "a", id: "m1" }))).not.toMatch(/secret|modelOverrides/);
   });
-  it("runAll 在跑题前就因不支持的配置失败", async () => {
-    writeFileSync(p("bad-models.json"), JSON.stringify({ providers: { a: { models: [{ id: "m1", samplingParamsByThinkingLevel: {} }] } } }));
-    await expect(runAll({ modelsPath: p("bad-models.json"), model: { provider: "a", id: "m1" }, recordDir: p("bad-records") })).rejects.toThrow(/T1 报告不支持/);
+  it("runAll 在跑题前就因配置里没有所选模型或 apiKey 引用的环境变量不存在而失败（模型代理起不来）", async () => {
+    writeFileSync(p("bad-models.json"), JSON.stringify({ providers: { a: { baseUrl: "http://127.0.0.1:9/v1", apiKey: "$FP_T1_NO_SUCH_KEY", models: [{ id: "m1" }] } } }));
+    await expect(runAll({ modelsPath: p("bad-models.json"), model: { provider: "a", id: "nope" }, recordDir: p("bad-records") })).rejects.toThrow(/model not found in .*: a\/nope/);
+    await expect(runAll({ modelsPath: p("bad-models.json"), model: { provider: "a", id: "m1" }, recordDir: p("bad-records") })).rejects.toThrow(/missing environment variable FP_T1_NO_SUCH_KEY/);
   });
   it("apiKey 为字面值时不写入报告", () => {
     const e = modelEntry(config, { provider: "b", id: "m1" });
