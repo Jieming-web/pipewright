@@ -375,3 +375,36 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - 依赖 PATH 上的 BSD grep 或 GNU grep ≥ 2.12；部署镜像必须带 grep（`engine.md` 已写）。
 - 中间目录在检查与 grep 打开之间被换成链接：命中后的真实路径检查会丢弃根外命中，但 grep 已读过根外文件（内容不返回给模型）。
 - `scripts/build-eval-bundle.sh` 仍下载 rg（T2 评测包），本任务没动。
+
+## T24-5.6 返修 1（2026-11-30 追加）
+
+作者原话（2026-11-30）："除以下三处外都按建议：1. 第 5 类 .gitignore：现在就做，不等关卡 G（T24-S 是 SWE-bench 的 Python 仓库，看不到 node_modules 问题）。grep 默认加 --exclude-dir：node_modules、.venv、venv、__pycache__、.tox、dist、build、.mypy_cache；工具描述写明默认排除的目录；path 明确指向被排除目录时照常搜索。加测试：默认搜索不返回 node_modules 下的结果；path 指向 node_modules 时能搜到。2. 第 4 类第 5 行：确认 T1 真实运行（包括 Ollama 路径）是否经过模型代理；不经过的路径要显式设置与对照组一致的采样参数，并在实现说明里写明。3. 第 4 类第 4 行：因位于根目录外被丢掉的结果要计数并说明（"N 条结果因位于根目录外被省略"），结果标 partial。另：git grep --untracked 作为以后的 Retriever 实现选项记入账本，这次不做。"
+
+以下各行接在 T24-5.3 表后（原表不改，原表中"待作者确认"的行以这里为准）：
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 9.（确认第 1、2、3、6、7、8 行）`-H`/`--null`、硬链接取标注、退出码 ≥ 2 有命中为 partial、t1 glob 用例改为校验拒绝、`piResolve` 不动、brief 之外的文件改动 | 按建议 | 确认人：作者（2026-11-30："除以下三处外都按建议"） | 无 |
+| 10.（修订第 4 行，作者第 3 条）根外丢弃按**命中条数**计：`<k> hits outside the tool roots were left out`，`partial`。工具文本沿用英文（tools.md 里所有给模型的文本都是英文），意思同作者给的"N 条结果因位于根目录外被省略"。retrieval.md 2.2 改写：命中后检查只保证根外内容不返回给模型，**不防竞态**（grep 已读过根外文件），竞态靠容器。测试：假 grep 输出同一根外文件的 2 条命中与 1 条根内命中 → `[partial] 2 hits outside the tool roots were left out` | 作者原话第 3 条 | 确认人：作者（2026-11-30，原话见上） | agent 可见文本 |
+| 11.（作者第 1 条）默认排除目录 `.git`、`node_modules`、`.venv`、`venv`、`__pycache__`、`.tox`、`dist`、`build`、`.mypy_cache`（任意深度），工具描述写明；`path` 的真实路径相对所在 read 根经过的各级目录名与 `path` 自身的名字本次不排除。原因：两种 grep 的 `--exclude-dir` 都会跳过名字匹配的**命令行**目录（实测 BSD 2.6.0-FreeBSD 与 GNU 3.8：`--exclude-dir=build` 时搜 `<根>/build` 无结果），不处理的话 path 指向 `build` 或写根本身叫 `build` 时会什么都搜不到。测试：默认搜索只返回 `sub/a.py`（8 个目录名下的文件都不返回，含嵌套的 `sub/node_modules`）；`path: "node_modules"`、`node_modules/p/x.js`、`build/sub` 都能搜到；写根名为 `build` 时照常搜索。GNU 3.8（node:24-slim）用编译产物核对同样结果 | 作者原话第 1 条 | 确认人：作者（2026-11-30，原话见上） | agent 可见：默认搜不到依赖与构建产物，描述里写明 |
+| 12.（按建议 A–G）50KB 输出上限（复用 read 的 `MAX_BYTES`，每条按 grep 给的真实路径 + 行号 + 截断后的内容计，到上限结束 grep，`showing the first <n> matches (50KB limit); more exist. Narrow the pattern or path`）；超长行读取时就截断（只留前 500 字符与总长，其余不进内存；4MB 单行测试）；grep 的 stderr 截到 1000 字符加 `…`；300 秒超时（与 bash 缺省相同，`search timed out after 300 s`，测试用假 grep `sleep` + vitest 假定时器，没有给生产代码加注入参数）；单元测试去掉与 tools-hostile 重复的硬链接、glob、符号链接断言；硬链接警告合成一行 `[warning] <k> hit files have multiple hard links; another name may be outside the tool roots: <最多 5 个路径>, …`，`SearchResult.warnings` 改为 `warning?: string`；加 `-D skip`（BSD grep 遍历时打开 FIFO 会一直卡住，实测 3 秒被 alarm 杀掉；GNU 本来就跳过） | 按建议 | 确认人：作者（2026-11-30："除以下三处外都按建议"） | agent 可见文本；硬链接警告格式 |
+| 13.（第 5 行，作者第 2 条）**尚未处理，待作者决定**：调查结果见下方"T1 采样参数调查"。按建议 G 清理 `scripts/t1-real-run.ts` 里 pi 时代的采样相关检查（`samplingParamsByThinkingLevel` / `modelOverrides`、`samplingParams` 的回显）也一并等这条决定后再做 | 需要作者选做法与 Ollama 模型的取值 | 提议人：AI；确认人：待作者确认 | T1 报告与重跑条件 |
+
+**T1 采样参数调查（作者第 2 条）**：
+- T1 真实运行**不经过模型代理**。`scripts/t1-real-run.ts` 用 `--models` 给的 models.json 直接启动 runner，runner 按条目的 `baseUrl` 直连：`qwen-api/qwen3.6-35b-a3b` → `https://dashscope.aliyuncs.com/compatible-mode/v1`，`ollama/qwen3-4b-instruct-2507-ctx16k` → `http://127.0.0.1:11434/v1`（`config/models.example.json`、`config/models.local.json`）。模型代理 `eval/runtime/model-proxy.mjs` 只由 T2 评测框架 `eval/forgepilot_eval/sandbox.py` 在容器里启动。
+- 两份配置都没有 `samplingParams`，所以 T1 的历次真实运行（10B 百炼、10C Ollama）在 pi 时代也没有发过 temperature / top_p（用的是服务端缺省）；T24-2 起 runner 不读 `samplingParams`，现在同样不发。
+- 仓库里对照组的取值只有按模型的评测配置：`eval/configs/qwen3.6.yaml` temperature 1.0、top_p 0.95（由代理注入，决定 020 第 4、11 条）；`kimi-k2.6.yaml` 1.0 / 1.0。**Ollama 的 qwen3-4b 没有对照组取值**。
+- 只改脚本的做法是让 t1-real-run 在 runner 前面启动 `model-proxy.mjs`（它的 `params` 可覆盖 temperature / top_p，也能转发到 Ollama 的 `/v1`），并把 models.json 的 `baseUrl` 改指代理；不改产品代码。让 runner 读 `samplingParams` 则要改产品代码，与计划第 121 行冲突。
+
+验证（返修 1）：
+- RED：`pnpm vitest run tests/unit/tools-search.test.ts tests/integration/tools-hostile.test.ts` → `tools-search 6 failed | 10 passed`（50KB、stderr 截断、默认排除、FIFO 超时 5 s、根外按条计数、超时）；`tools-hostile` 的 `grep-default-cwd` 失败（警告格式）。长行测试在旧实现上也通过（旧实现结果相同，只是整行进内存，属内存特性，不可从结果观察）。
+- GREEN：同一组 + `tools-diff` → `Tests 51 passed (51)`；tools-hostile + tools-search 连跑 3 次均 `44 passed`；工具描述与 tools.md 1.7 逐字相同（脚本比对 `SAME`）。
+- 全量：`pnpm typecheck` 无错误；`pnpm test` → `Tests 623 passed (623)`，无跳过；`pnpm check:pi` 通过。
+- GNU grep 3.8（node:24-slim，编译后的 `dist/retriever.js`）：写根名为 `build`、含 FIFO 时默认搜索只返回 `src/x.js`；`path` 为 `node_modules`、`node_modules/p/x.js`、`dist` 都能搜到；60 万字符单行为 `partial`、`[line cut: 600000 chars]`；300 条 400 字符行停在 118 条（50KB）。
+- 未运行：Python 评测测试；真实模型；vitest 没在 Linux 上跑。
+
+已知限制（补充）：
+- 文件名不是合法 UTF-8 时，按 UTF-8 解码后的路径可能与真实文件名不符（显示与 realpath 检查都用解码后的名字，后者失败时按根外丢弃）。
+- 退出码 ≥ 2 且没有命中时一律 `failed`（契约的选择），即使只是个别文件无法读取。
+- `tools-diff.test.ts` 的 `shownLines` 把以 `[` 开头的命中行也当提示行去掉，没有修（现有样本不涉及）。
+- 以后的 Retriever 实现选项：`git grep --untracked`（作者 2026-11-30 记入账本，这次不做）。
