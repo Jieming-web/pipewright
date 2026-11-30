@@ -21,6 +21,7 @@
 
 | 日期 | 改了什么 | 为什么 |
 |---|---|---|
+| 2026-11-30 | ① 新增 T24-5b：vitest 每次全量测试自动保存 JSON；按 30 次运行的 JSON 算墙钟断言余量，比例 > 0.5 的能改为相对比较或 fake timers 的就改；② T24-S 第 1 步改为 #13（core 版评测配置 + `test_run_task.py` 改 1 行），Python 测试全绿后再做其余步骤与 Mac 冒烟、报价；③ T24-S 第 1 步加核对：评测记录能区分基础设施错误（超时、取消未生效、进程未清理）与 agent 未解题，每次运行的事件日志带时间戳并保存 | 全量测试 41 次中有 1 次偶发失败，输出未保存、无法定位；作者 2026-11-30："偶发失败按第 1 种做（vitest 每次全量测试自动保存 JSON），另加：1. 用已有的 30 份 JSON 算出 27 处墙钟断言的余量比例（观测最大耗时 / 断言时限），按比例排序列出；比例 > 0.5 的逐个判断，能改为相对比较或 fake timers 的就改，报告改了哪些。不再加压盲跑。2. 注意：服务器上跑的是评测，不跑 vitest。服务器上的证据靠评测运行本身：确认评测记录能区分基础设施错误（超时、取消未生效、进程未清理）与 agent 未解题，每次运行的事件日志带时间戳并保存。"；"T24-S 顺序调整：第 13 条（core 版评测配置 + test_run_task.py 改 1 行）挪到第一步，Python 测试全绿后再做 Mac 冒烟和报价。" |
 | 2026-11-29（四） | ① T24-S 与关卡 G 移到 T24-5 之后、T24-6 之前，T24-S 改用"core + 全套工具、不压缩"，探针给 bash、read、search；② 工具不作研究重点：删 Stryker，差分只留对抗样本与少量行为对照，工具细节按 T2 现有轨迹定，工具不进关卡 G 的映射与预测登记；③ 关卡 G 第 3 步加工具输出预算分析；④ T28 参照组取消 | 021（作者 2026-11-29："只接bash跑SWE没有意义啊"；"不该在工具上花评测预算，也不该把它们当成项目的亮点"） |
 | 2026-11-28 | 初稿（10 个小任务，工具先于引擎） | — |
 | 2026-11-29（三） | T24-S 的探针改为作者定的"第 4 种做法"：仅 bash，不改文件由环境保证，关判分、只看固定格式 JSON 回答，回答分 valid / invalid_format / no_answer 三态，记录 `modified` 指标 | 作者 2026-11-29："探针只给 bash，但“不改文件”不靠提示词，而是由运行环境保证；判分也只看回答，不看补丁" |
@@ -189,11 +190,42 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 - `createGrepRetriever(roots): Retriever`——`grep -rnI -E [-i] --exclude-dir=.git -- <pattern> <path>`，只用 BSD/GNU 都支持的选项；`maxHits` 默认 100、单行截到 500 字符（与 pi 相同）；退出码 0 有结果、1 无结果（complete）、≥2 失败（failed，带 stderr）；`path` 经 `resolveInRoots(…, "read")`
 - `createSearchTool(retriever): AgentTool`，`replay: "safe"`
 
-- [ ] **Step 1：写失败测试**：`finds hits with path and line`；`no match is complete with zero hits`；`more than maxHits is partial and says more results exist`；`invalid regex is failed with grep's message`；`missing path is failed`；`does not search .git`；`path outside roots is rejected`；少量行为对照（pi 用 rg 且带 `--hidden`，我们用 grep：选 1–2 条，差异进 `EXPECTED_DIFFS`）。
-- [ ] **Step 2：运行确认失败** → FAIL。
-- [ ] **Step 3：先改契约，再实现**。
-- [ ] **Step 4：运行确认通过** → PASS；`scripts/t1-real-run.ts` 恢复 read/search 后，`tests/integration/t1-real-run.test.ts` 跳过数为 0（作者 2026-11-29："T24-5 验收增加一条：t1-real-run 跳过数为 0。"；T24-2 时 6 个依赖 read/grep 的测试暂时跳过）。
-- [ ] **Step 5：提交** `feat(step24): Retriever 接口与 grep 搜索`。
+- [x] **Step 1：写失败测试**：`finds hits with path and line`；`no match is complete with zero hits`；`more than maxHits is partial and says more results exist`；`invalid regex is failed with grep's message`；`missing path is failed`；`does not search .git`；`path outside roots is rejected`；少量行为对照（pi 用 rg 且带 `--hidden`，我们用 grep：选 1–2 条，差异进 `EXPECTED_DIFFS`）。
+- [x] **Step 2：运行确认失败** → FAIL。
+- [x] **Step 3：先改契约，再实现**。
+- [x] **Step 4：运行确认通过** → PASS；`scripts/t1-real-run.ts` 恢复 read/search 后，`tests/integration/t1-real-run.test.ts` 跳过数为 0（作者 2026-11-29："T24-5 验收增加一条：t1-real-run 跳过数为 0。"；T24-2 时 6 个依赖 read/grep 的测试暂时跳过）。
+- [x] **Step 5：提交** `feat(step24): Retriever 接口与 grep 搜索`。
+
+**执行记录（2026-11-30）**：提交 0507462（契约 retrieval.md 与 search 工具）、1c86d7c（实现与测试）、e8edcbd（实现说明）；返修三轮：62e7436、02ee461、7f42d65（默认排除 node_modules、.venv、venv、__pycache__、.tox、dist、build、.mypy_cache，path 指向时照常搜；`-D skip`；50KB 与 300 秒上限；读取时截断长行；根外命中按条计数并标 partial；硬链接警告合成一行）→ 63b4010、d289ea1（决策 022：暂停本地小模型，含 T1 的 Ollama 路径）、f3836e3、b965315、3092127、60e8140（T1 真实运行经 `model-proxy.mjs` 注入对照组采样参数 1.0 / 0.95，删 Ollama 条目，清理 pi 时代采样检查，硬链接警告单复数）→ 7c83ecc、cd3254e（代理启动失败或 15 秒超时时结束代理进程；runner 环境去掉密钥变量）。`pnpm typecheck && pnpm test` → 34 个文件、626 个测试通过、0 个跳过；`pnpm vitest run tests/integration/t1-real-run.test.ts` → 13 个通过、**跳过 0**（验收）；`pnpm check:pi` 通过；跑完无残留代理进程。全量连跑 41 次：第 1 次 1 个失败（输出未保存，不知是哪个），其余 40 次（含 15 次满载）全部通过，处理见 T24-5b。`PYTHONPATH=eval eval/.venv/bin/python -m pytest eval/tests`（本次新建 eval/.venv）→ 245 通过、12 失败，12 个全是 runner 拒绝 `eval/configs/qwen3.6.yaml` 里 pi 时代的工具名 grep/find/ls，即 #13，T24-S 第 1 步处理。未运行：真实模型。规格+质量审查、ponytail-review、三轮修补复审均通过；复审余下 3 个小问题作者同意不修（代理 spawn 同步抛错留空临时目录、子进程无 error 监听、写临时配置失败路径无单独测试）。偏差见 `docs/reviews/step24-core-engine.md` T24-5 节（作者已确认，见第 9–22 行）。作者同意勾选（2026-11-30："T24-5 同意勾掉。"）。
+
+### T24-5b：偶发失败留证据、墙钟断言加固（2026-11-30 新增）
+
+全量测试连跑 41 次（含 15 次满载）只有第 1 次失败 1 个，输出没保存，定位不了；不再加压盲跑。
+
+**Files:**
+- Modify: `vitest.config.ts`（全量测试时同时输出 JSON 到 git 忽略的目录，如 `test-results/vitest-<时间戳>.json`；终端输出不变）、`.gitignore`
+- Modify: 下表中比例 > 0.5、能改的测试文件
+
+**墙钟断言余量**（数据：2026-11-30 的 30 次全量 JSON，15 次空闲、15 次满载；共 26 处上限断言，另有 3 处下限断言（`runner-process:388`、`core-engine:546`、`t1-real-run:406`），负载只会让耗时变长，不会让下限断言失败，不列）。JSON 只有整个测试的耗时，所以"观测最大耗时"是**上限**（含计时开始前的准备），比例 > 1 不代表断言曾失败。
+
+| 比例 | 位置 | 时限 ms | 测试最大耗时 ms（空闲 / 满载） |
+|---|---|---|---|
+| 5.42 | `runner-process.test.ts:406` | 2000 | 10776 / 10847 |
+| 1.83 | `runner-process.test.ts:231` | 工具开始 + 2000 | 3235 / 3665 |
+| 1.61 | `core-engine.test.ts:425` | 1000 | 1606 / 1607 |
+| 1.47 | `runner-process.test.ts:230` | 2500 | 3235 / 3665 |
+| 1.35 | `t1-real-run.test.ts:407` | 3000 | 4041 / 4057 |
+| 0.98 | `runner-process.test.ts:473` | 11000 | 10312 / 10817 |
+| 0.75 | `runner-server.test.ts:342` | 8000 | 6024 / 6021 |
+| 0.72 | `core-engine.test.ts:565` | 7000 | 5063 / 5059 |
+| 0.72 | `core-engine.test.ts:547` | 7000 | 5009 / 5008 |
+| 0.59 | `fake-openai-server.test.ts:176` | 1000 | 561 / 589 |
+| ≤ 0.48 | 其余 16 处（`runner-process` 263/200/292/165/153/143/580，`tools-bash` 45/57/86，`runner-server:300`，`model-request-retry` 71/89，`core-engine` 368/389/408） | — | — |
+
+- [ ] **Step 1**：`vitest.config.ts` 加 JSON 输出；跑一次全量，确认终端照常、JSON 文件生成且不进 git。
+- [ ] **Step 2**：比例 > 0.5 的 10 处逐个处理：先量出被计时那一段的真实耗时（临时打点，不提交），给出真实余量；能改为相对比较（与被测代码自己的时限常量比，或与同一测试里的另一时间点比）或 fake timers 的就改；不能改的写明原因与真实余量。不放宽断言要证明的性质（例如"取消后立即结束"仍要能区分"立即"与"等满 5 秒打开时限"）。
+- [ ] **Step 3**：`pnpm typecheck && pnpm test` 通过；改过的测试文件各连跑 10 次通过。
+- [ ] **Step 4**：报告：每处的真实余量、改了没有、怎么改、不改的理由；提交 `test(step24): 全量测试保存 JSON、墙钟断言加固`。
 
 ### T24-S：服务器会话——"core + 全套工具、不压缩"跑难题探针、基线与噪声底（021 决定 1、2，修订 020 决定 3）
 
@@ -212,6 +244,7 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 4. **上限与刹车不变**：20 次调用上限与单题 2 元刹车照旧；bash 输出更长、agent 可能跑测试，按 Mac 冒烟的实测单价重新报价。
 5. **同一次服务器会话**：探针、基线、噪声底都用"core + 全套工具、不压缩"（探针只给 bash、read、search），在同一次会话里跑。
 
+- [ ] **Step 0（2026-11-30 提前，#13）**：新建 `eval/configs/qwen3.6-core-tools.yaml`（见 Files）；`eval/tests/test_run_task.py:29` 改 1 行指向它；`PYTHONPATH=eval eval/.venv/bin/python -m pytest eval/tests` 全绿（现为 245 通过、12 失败，12 个都是 runner 拒绝 pi 时代工具名 grep/find/ls）后才做后面各步。同时核对（只读，不改代码；有缺口停下报告）：评测记录能否区分基础设施错误（超时、取消未生效、进程未清理）与 agent 未解题；每次运行的事件日志是否带时间戳并保存（作者 2026-11-30："服务器上跑的是评测，不跑 vitest。服务器上的证据靠评测运行本身"）。
 - [ ] **Step 1：写失败测试**：`grade: false` 时 `run_one` 不调用 `grade` 但写出 `patch.diff`（`test_run_task.py`，用现有的假评分替身）；配置缺省 `grade` 时为 `true`（旧配置照常判分）；打分：`test_answer_status_valid_invalid_none`（合法 JSON → `valid`；有回复但无 JSON、`functions` 为字符串 → `invalid_format`；`tool_budget` 截断 → `no_answer`）；`test_modified_flag_from_patch`（`patch.diff` 非空 → `modified: true`，且不影响 `valid` 回答的打分）；汇总行分别列出 valid / invalid_format / no_answer / modified 的题数。
 - [ ] **Step 2：运行确认失败** → FAIL。
 - [ ] **Step 3：实现**；`score_run` 改为在 `failure_type ∈ {none, empty_patch}`（正常结束）时解析回答，其余记 `no_answer`。
