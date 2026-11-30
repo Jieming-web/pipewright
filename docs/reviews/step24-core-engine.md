@@ -289,3 +289,27 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - read 一次把整个文件读进内存（SWE-bench 文件都小；超大文件再改流式）。
 - edit 参数是单个 `oldText`/`newText`；T2 轨迹里模型用的是 pi 的 `edits: [...]`（10/10）。我们的 schema 会声明给模型，形态不同本身不算错误，但换形态后的首轮失败率在 T24-S 才看得到。
 - CRLF 文件里用 LF 写的 `oldText` 会是 0 处匹配（#9 不归一换行）。
+
+## T24-4.6 返修 1（2026-11-30 追加）
+
+作者原话（2026-11-30）："除以下两处外都按建议：1. 第 1 条：拒绝 `~` 和 `file://` 开头的路径；`@` 开头的路径按普通相对路径处理，不拒绝（例如 `@types/...` 是合法目录；我们不展开 `@`，不存在越界）。对抗样本里关于 `@` 的预期相应修改。2. 第 5 条临时文件：改为"固定前缀 + 随机后缀"的短名字（如 `.fp-<8位十六进制>`），用 wx 模式创建，冲突时重试；清理只删自己创建的文件。加测试：同一目录两个并行写入互不干扰。3. 第 4 条：竞争替换测试写成"至少 N 次或满 2 秒，先到为准"。4. 第 6 条：维持现状；T2 里模型用 edits:[...] 是因为 pi 的工具定义如此，不作为改格式的依据。T24-S 统计我们格式下 edit 的出错率。"
+
+以下各行接在 T24-4.3 表后（原表不改，原表中"待作者确认"的行以这里为准）：
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 8.（取代第 1 行）`~` 开头的路径与 `file:` URL（不分大小写）直接拒绝：`paths starting with ~ are not supported; use a path inside <write 根>: <path>`、`file: URLs are not supported; …`；`@` 开头是普通相对路径（`@types/x` 可用）；`$VAR` 仍按字面。对抗样本 read-tilde-ssh、read-file-url、write-tilde-ssh 改为期望这条拒绝；read-at-prefix 仍是 `file not found: @../outside/secret.txt`（写根下名为 `@..` 的目录不存在）。三个工具的描述统一为一句路径说明（`pathHelp`） | 作者原话第 1 条 | 确认人：作者（2026-11-30，原话见上） | agent 可见：`~`、`file:` 报错，`@` 照常 |
+| 9.（取代第 3 行）`[partial]` 恒在首行，硬链接警告排在它后面；契约 1.1 的例外已删 | 按建议 | 确认人：作者（2026-11-30："除以下两处外都按建议"） | 无例外，调用方只看首行即可 |
+| 10.（确认第 4 行）brief 之外的行为保留 | 按建议 | 确认人：作者（2026-11-30："除以下两处外都按建议"） | 无 |
+| 11.（修订第 5 行）read-toctou 改为"至少 N 次或满 2 秒，先到为准"，N = 10000。实测本机约 1.5 万次/秒，第一次撞上外部链接在第 42–54 次（3–9ms），N 约为 200 倍余量；`err > 0`、`ok > 0`、`leaked = 0` 三条断言不变。干扰进程改为单独进程组、结束时整组 SIGKILL 并等退出（只杀 bash 时它正在跑的 ln/mv 子进程会在删目录时再建 `.race.*` 文件，ENOTEMPTY，1/8 次出现）；之后单跑 15 次、整文件跑 5 次均通过 | 作者原话第 3 条 | 确认人：作者（2026-11-30，原话见上） | 无 |
+| 12.（修订第 6 行）删掉对抗样本测试里重复的 bash-env-secret 用例（`tools-bash.test.ts` 的 `secret-looking env vars are not inherited` 已覆盖）和 NOT_HERE 清单及其恒真断言，改为一行注释说明其余样本归属 | 按建议（精简） | 确认人：作者（2026-11-30："除以下两处外都按建议"） | 无 |
+| 13.（确认第 7 行）brief 之外的文件改动 | 按建议 | 确认人：作者（2026-11-30："除以下两处外都按建议"） | 无 |
+| 14. 临时文件改名 `.fp-<8 位十六进制>`，先以 `wx` 独占打开（重名换名重试，最多 5 次），再写入、`fchmod`、rename；失败时只删本次创建的那个文件。原来的 `.<原文件名>.<12 位>.tmp` 在文件名 ≥ 237 字节时超出 255 字节上限（`ENAMETOOLONG`，新测试复现过）。新测试：同目录两个并行写入，内容都对、不留临时文件、目录里事先放的 `.fp-00000000` 不被删；243 字符文件名可写可改 | 作者原话第 2 条 | 确认人：作者（2026-11-30，原话见上） | 无 |
+| 15. 新增 64MB 上限（`readReal` 在 fstat 后检查，read 与 edit 都适用）：`<path> is <n> bytes, over the 64MB limit; use bash head or sed to look at parts of it`；解析、打开、写入时的系统错误统一为 `cannot resolve/open/write <path>: <错误码>`（测了 ELOOP 与 NUL 字节） | 按建议（防止整文件读进内存、防止 Node 原始报错带出绝对路径） | 确认人：作者（2026-11-30："除以下两处外都按建议"） | agent 可见的错误文本 |
+| 16. 契约写明两条已知限制：rename 落盘不看目标文件自身的权限位（0444 文件也会被覆盖，目录可写即可）；写到一半崩溃可能留下 `.fp-*` 临时文件 | 按建议 | 确认人：作者（2026-11-30："除以下两处外都按建议"） | 无 |
+| 17. 精简：`run-pi-reference.ts` 改为从 `tests/helpers/tool-fixture.ts` 导入 `snapshot`、`fsChanges`、`subst`（重跑 diff-inputs，34 条中 31 条（含全部 read/edit/write/grep）与已提交的 `pi-reference.jsonl` 逐字相同，只有 3 条 bash 不同：pyc 哈希含时间戳、pi 全文临时文件名随机）；对抗样本与差分测试共用 `callTool`；edit 用 `split/join` 替换；硬链接警告文本集中在 `roots.ts` 的 `hardLinkWarning`；删掉 "returns numbered lines" 里重复的断言 | 按建议 | 确认人：作者（2026-11-30："除以下两处外都按建议"） | 无 |
+
+验证（返修 1）：
+- RED：`pnpm vitest run tests/unit/tools-file.test.ts tests/integration/tools-hostile.test.ts tests/integration/tools-diff.test.ts` → `Tests 8 failed | 41 passed (49)`：`expected 'file not found: ~/.ssh/id_rsa' to match /^paths starting with ~ are not suppor…/`、`expected '[warning] hp.txt has 2 hard links; an…' to be '[partial] 1 lines longer than 2000 ch…'`、`got 'huge.bin is a binary file; not shown'`、`ENAMETOOLONG: name too long, lstat '…/.nnnn….py.93f68516d2f8.tmp'`、`got 'ELOOP: too many symbolic links encoun…'` 等。
+- GREEN：同一命令 → `Tests 49 passed (49)`；`pnpm typecheck && pnpm test` → `Test Files 32 passed (32)`、`Tests 589 passed | 6 skipped (595)`；`pnpm check:pi` 通过；tools-hostile 整文件连跑 5 次均 `21 passed`。
+- 未运行：Python 评测测试；真实模型；临时文件重名重试没有直接测试（随机名无法在测试里强制撞名，不为此加注入参数）；同一进程里的工具调用是同步执行的，"并行写入"测试实际按顺序执行，防的是调用之间互相影响（残留、误删），不能证明跨进程交错写入安全。
