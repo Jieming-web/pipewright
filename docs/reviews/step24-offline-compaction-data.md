@@ -32,3 +32,34 @@
 ### 附带改动：既有 Python 测试标记 xfail
 
 全量 `pytest eval/tests` 有 12 个既有失败（`test_run_task.py` 11 个、`test_report.py::test_end_to_end_smoke_with_fake_model` 1 个），原因相同：`eval/configs/qwen3.6.yaml:21` 仍是 pi 工具名，T24 之后的 runner 报 `--tools must be a comma-separated list of tools (read, edit, write, bash, search)`，即 T24 计划待决事项 #13。按作者要求（"先用 pytest.mark.xfail 标记，reason 里写明对应 T24 待决事项 #13，strict=True……让其余测试保持全绿，不要等到 T24-S"，2026-11-30）在 `eval/tests/conftest.py` 定义 `XFAIL_T24_13`（strict）并标在这 11 个函数上。验证：`pytest eval/tests -q` → 251 passed, 12 xfailed。T24-S 修好 #13 后这些用例会 XPASS 报错，届时去掉标记。
+
+## Task 2：前提核查脚本迁入仓库（2026-11-30）
+
+在 worktree `.claude/worktrees/step-24-offline`、分支 `step-24-offline`（自 `step-24-core` 的 b8fae65 切出）上执行。提交：5f52307（迁入）与审查返修（见下）。
+
+### 与计划的偏差
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 1. 不在 `step-24-core` 上提交，改在独立 worktree 与分支 `step-24-offline` | 另一个会话在主目录同一分支上做 T24-5 | 提议人：作者；确认人：作者，作者原话："请用独立的 worktree 和分支来做……之后 Task 2 的所有修改、测试和提交都在这个 worktree 里进行"（2026-11-30） | 合并方式待定 |
+| 2. worktree 的数据用逐文件软链接指向主目录已校验的缓存（270 个），未重新下载 | 先按作者给的第一种做法在 worktree 内重新下载：open-athena 131k 文件三次被截断（HTTP 200，断在 10,485,760 / 6,988,868 字节，sha256 校验拦下并删除）；改用第二种做法。逐文件而非整目录链接：`fetch_data.py` 透过软链接校验 sha256（270/270 通过），解压的 `.jsonl` 与 `.part` 都写在 worktree 内（inode 不同，主目录文件 mtime 未变） | 提议人：作者给出二选一；选择人：AI；作者原话："重新获取……或者用软链接指向主目录的缓存，二选一，并说明你选了哪个"（2026-11-30） | 删主目录缓存后 worktree 需重跑 `fetch_data.py` |
+| 3. Verified id 清单作为文件提交（`scripts/offline-compaction/swebench_verified_ids.txt`，500 个 id，来自 `SWE-bench/SWE-bench_Verified` revision 78f471bf），作为 `--verified-ids` 缺省值；不在仓库里引入 parquet 依赖 | 规格审查 Important：原先用的清单在 git 忽略的目录里，"499/499 在 Verified 中"只凭仓库无法复现；dev-v1 的 30 个 id 全在清单中 | 提议人：AI（审查意见）；确认人：待作者确认 | 无 |
+| 4. `check_premises.py` 只统计 B 用的两个"不摘要"组（原为四组） | 摘要组不在 B 的范围（作者 2026-11-30 同意的两份数据分工） | 提议人：AI；确认人：待作者确认 | 无 |
+| 5. `length_check.py` 改为可导入的 `lengths(path) -> dict`（计划 Interfaces 只列了 `arm_stats` 与 `check`），并修正"保留的思考"取错 user 消息：原取整条轨迹最后一条 user，改为最后一个 assistant 之前的最后一条 user | 规格审查 Minor，按影响定为 Important：65k 组 7 条轨迹最后一个 assistant 之后还有 user 消息，其中 scikit-learn-25102 少扣 312 个思考 token；131k 组不受影响（重跑数字不变） | 提议人：AI（审查意见）；确认人：待作者确认 | 65k 组长度统计 |
+| 6. `check_premises.py` 的 `tiny_*` 字段改为与 `overhead_error.py` 同一口径（两次请求之间恰好一条 ≤80 字符的 tool），键名不变；分位数写法统一为 `int(p*(n-1))` | ponytail 与规格审查：原口径混入 (tool, user) 与多工具步，n=5,418 与记录引用的 5,405 不一致；改后 n=5,405 | 提议人：AI（审查意见）；确认人：待作者确认 | `tiny_*` 数值（记录未引用旧值） |
+| 7. `mercor_traj_check.check()` 新增 `residual_n`；`hidden_*` 剔除 `prompt_tokens=0` 的失败调用 | 规格审查：失败调用给出负的 hidden 值；`residual_n` 让"中间失败调用被跳过"可测 | 提议人：AI（审查意见）；确认人：待作者确认 | 最长轨迹 hidden 合计 107,035 → 107,134（记录未引用） |
+
+### 审查与返修
+
+规格+质量审查（逐项复算记录中 20 余个数字，全部一致）与 ponytail-review（结论 Ship）各一次。返修：
+
+- 测试：新增 `test_truncation_needs_both_markers`、`test_tiny_tool_residual_uses_single_tool_steps_only`、`test_length_skips_multi_attempt_and_uses_user_before_last_assistant`，改 `test_zero_prompt_calls_are_skipped`（失败调用放在中间、断言 `residual_n` 与 hidden 合计）；新样本 `oa_length.jsonl`。先 RED（2 个失败）后 GREEN。
+- 变异检查（`PYTHONDONTWRITEBYTECODE=1`，每次只改一处、跑完恢复）：截断双标记改 `or`、跳过失败调用只看后一次、hidden 不剔除失败调用、`tiny_*` 放宽筛选、user 取法改回旧写法、不剔除多 attempt 行——6/6 被测试抓到。第一次检查曾有 3 个未抓到：2 个是样本问题（`"elided_chars"` 被 JSON 转义未命中；两个残差值时分位数取到同一个数），已修；1 个是字节码缓存造成的假阴性。
+- 记录文件：补 65k 组 33,355/33,356；改写"api_calls 差额"一条（141 格式错误 + 6 条 ContextLimit 最后一次失败请求）；"约 15 token/步"标为推断；"截首尾各 5000"注明出处；"正常约 3.5"改为引用第 2 条的 3.58；补 65k 组长度。
+- 未采纳（Minor，记入此处）：空输入时 `overhead_error`/`length_check` 的分位数与 `max()` 会抛错（报错而非悄悄出错）；合成样本 `oa_tiny` 结尾用 role=user 而真实数据是 `exit`（不影响断言）；`truncated_*_chars_total` 两个键记录未引用；65k 组那 1 条 content 与 raw_output 不一致未查原因。
+
+### 验证
+
+- `PYTHONDONTWRITEBYTECODE=1 eval/.venv/bin/python -m pytest eval/tests/test_offline_compaction_premises.py eval/tests/test_offline_compaction_fetch.py -q -p no:cacheprovider` → 14 passed（解释器用主目录的 `eval/.venv`）。
+- 真实数据重跑 6 个脚本：131k 组全部数字与第一步一致；`overhead_error`、`diagnose_anomalies`、`mercor_index_stats` 输出与返修前逐字相同；`check_premises` 用缺省 id 清单复现 499/499、500/500。
+- 未运行：全量 `pytest eval/tests`（worktree 里没有自己的 venv，主目录 venv 的 `forgepilot_eval` 指向主目录代码，在 worktree 里跑全量会测到主目录的代码，结果不说明本分支）。

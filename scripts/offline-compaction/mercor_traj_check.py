@@ -28,14 +28,14 @@ def check(traj: dict) -> dict:
         inc = b["prompt_tokens"] - a["prompt_tokens"]
         res.append(inc - a["completion_tokens"] - a.get("tool_call_output_tokens", 0))
         res_hidden.append(inc - a.get("user_output_tokens", 0) - a.get("tool_call_input_tokens", 0) - a.get("tool_call_output_tokens", 0))
-    hidden = [c.get("completion_tokens", 0) - c.get("user_output_tokens", 0) - c.get("tool_call_input_tokens", 0) for c in log]
+    hidden = [c.get("completion_tokens", 0) - c.get("user_output_tokens", 0) - c.get("tool_call_input_tokens", 0) for c in log if c["prompt_tokens"] != 0]
     tl = [len(m.get("content") or "") for m in tools]
     return {
         "calls": len(log), "assistant_msgs": sum(1 for m in tm if m.get("role") == "assistant"), "tool_msgs": len(tools),
         "zero_prompt_calls": [i for i, p in enumerate(pr) if p == 0],
         "negative_increments": sum(1 for a, b in zip(pr, pr[1:]) if 0 < b < a),
         "max_prompt": max(pr), "stored_chars": chars, "chars_per_token": round(chars / max(pr), 2) if max(pr) else None,
-        "residual_p10": _q(res, .1), "residual_p50": _q(res, .5), "residual_p90": _q(res, .9),
+        "residual_n": len(res), "residual_p10": _q(res, .1), "residual_p50": _q(res, .5), "residual_p90": _q(res, .9),
         "residual_wo_hidden_p50": _q(res_hidden, .5),
         "hidden_completion_sum": sum(hidden), "hidden_completion_median": st.median(hidden) if hidden else None,
         "tool_chars_p50": _q(tl, .5), "tool_chars_max": max(tl) if tl else None,

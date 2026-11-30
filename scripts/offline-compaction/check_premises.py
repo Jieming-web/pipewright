@@ -2,6 +2,9 @@
 """第一步：核实 open-athena Qwen3.6 轨迹能否支撑离线压缩分析（usage 覆盖、内容完整、标签、截断）。只读数据，不调用模型。
 
   python3 -I scripts/offline-compaction/check_premises.py [--verified-ids <每行一个 instance_id 的文件>] > premises.json
+
+--verified-ids 缺省为同目录 swebench_verified_ids.txt：HF 数据集 SWE-bench/SWE-bench_Verified（revision 78f471bf，
+test split）全部 500 个 instance_id，与 eval/tasksets/dev-v1.json 的 revision 相同。
 """
 import argparse, json, statistics as st, sys
 from collections import Counter
@@ -13,7 +16,7 @@ ARMS = ["131k-16k-no-summary", "65k-16k-no-summary"]  # B 只用不压缩的两�
 
 def q(xs, p):
     xs = sorted(xs)
-    return xs[min(len(xs) - 1, int(p * len(xs)))] if xs else None
+    return xs[int(p * (len(xs) - 1))] if xs else None  # 与其他脚本同一写法
 
 
 def arm_stats(path, verified=None):
@@ -62,8 +65,9 @@ def arm_stats(path, verified=None):
                                 if inc < 0:
                                     neg_inc += 1
                                 # 上一步的工具输出是否极短（<=80 字符）
-                                tool_msgs = [x for x in msgs[prev_idx + 1:i] if x.get("role") == "tool"]
-                                if tool_msgs and sum(len(x.get("content") or "") for x in tool_msgs) <= 80:
+                                # 与 overhead_error.py 同一口径：两次请求之间恰好一条 tool 消息且 ≤80 字符
+                                between = msgs[prev_idx + 1:i]
+                                if [x.get("role") for x in between] == ["tool"] and len(between[0].get("content") or "") <= 80:
                                     tiny_a.append(inc - prev[1]); tiny_b.append(inc - (prev[1] - prev[2]))
                             prev, prev_idx = cur, i
                     elif role == "tool":
@@ -120,7 +124,7 @@ def arm_stats(path, verified=None):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--verified-ids")
+    ap.add_argument("--verified-ids", default=str(Path(__file__).with_name("swebench_verified_ids.txt")))
     a = ap.parse_args()
     verified = frozenset(Path(a.verified_ids).read_text().split()) if a.verified_ids else None
     json.dump({arm: arm_stats(OA_DIR / f"{arm}.jsonl", verified) for arm in ARMS}, sys.stdout, ensure_ascii=False, indent=1)
