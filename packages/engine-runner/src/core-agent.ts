@@ -9,13 +9,16 @@ import { loadModel } from "./model-config.js";
 import { withRetry } from "./model-request-retry.js";
 import { buildSystemPrompt } from "./system-prompt.js";
 import { createBashTool } from "./tools/bash.js";
+import { createEditTool } from "./tools/edit.js";
+import { createReadTool } from "./tools/read.js";
 import type { ToolRoots } from "./tools/roots.js";
+import { createWriteTool } from "./tools/write.js";
 
 export type { ThinkingLevel };
 const CORE_VERSION: string = createRequire(import.meta.url)("@earendil-works/pi-agent-core/package.json").version;
 
-const TOOLS = { bash: createBashTool } satisfies Record<string, (roots: ToolRoots, processGroups: Set<number>) => AgentTool<any>>;
-/** tools.md 的工具清单；runner --tools 只接受这些名字。T24-4/5 追加 */
+const TOOLS = { read: createReadTool, edit: createEditTool, write: createWriteTool, bash: createBashTool } satisfies Record<string, (roots: ToolRoots, processGroups: Set<number>) => AgentTool<any>>;
+/** tools.md 的工具清单（#18）；runner --tools 只接受这些名字。search 在 T24-5 追加 */
 export const TOOL_NAMES = Object.keys(TOOLS) as (keyof typeof TOOLS)[];
 
 // Record 让 core 的 ThinkingLevel 增删时 typecheck 失败（core 未导出级别名单）

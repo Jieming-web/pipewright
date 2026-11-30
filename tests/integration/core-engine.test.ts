@@ -114,7 +114,7 @@ describe.sequential("CoreEngine 运行", () => {
     expect(s.errors).toEqual([]);
   }, 10_000);
 
-  it("系统提示词是 #16 的短文本加上下文文件；只声明 bash", async () => {
+  it("系统提示词是 #16 的短文本加上下文文件；声明全部工具", async () => {
     const s = await serve([{ kind: "text", chunks: ["ok"] }]);
     writeModels(s.baseUrl);
     const { engine } = makeEngine();
@@ -124,7 +124,7 @@ describe.sequential("CoreEngine 运行", () => {
       role: "system",
       content: `You are a coding agent working in the repository at ${p("work")}.\nUse the tools to inspect and change files; run commands with bash. Read before you edit.\nWhen the task is done, reply with a short summary of what you changed.\n\n<context-file repo="alpha" path="AGENTS.md" commit="c1">\nrule alpha\n</context-file>`,
     });
-    expect(req.tools.map((t) => t.function.name)).toEqual(["bash"]);
+    expect(req.tools.map((t) => t.function.name)).toEqual(["read", "edit", "write", "bash"]);
   }, 10_000);
 
   it("工具后继续回答：allow 时真实 bash 在临时目录产生 marker", async () => {

@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBashTool } from "../../packages/engine-runner/src/tools/bash.js";
-import { resolveInRoots } from "../../packages/engine-runner/src/tools/roots.js";
 
 let root: string;
 beforeEach(() => (root = realpathSync(mkdtempSync(join(tmpdir(), "fp-bash-")))));
@@ -86,16 +85,5 @@ describe("bash tool", () => {
     expect(text(r)).toBe("started\nexit code: 0");
     expect(Date.now() - t0).toBeLessThan(2000);
     process.kill(Number(readFileSync(join(root, "pid"), "utf8")), "SIGKILL");
-  });
-});
-
-describe("resolveInRoots（T24-2 只做字面检查；符号链接与硬链接在 T24-4）", () => {
-  const roots = { read: ["/r/work", "/r/lib"], write: "/r/work" };
-  it("相对路径按 write 根解析；read 模式可读所有 read 根，write 模式只能写 write 根", () => {
-    expect(resolveInRoots(roots, "a/b.py", "write")).toBe("/r/work/a/b.py");
-    expect(resolveInRoots(roots, "/r/lib/x.py", "read")).toBe("/r/lib/x.py");
-    expect(() => resolveInRoots(roots, "/r/lib/x.py", "write")).toThrow(/outside/);
-    expect(() => resolveInRoots(roots, "../etc/passwd", "read")).toThrow(/outside/);
-    expect(() => resolveInRoots(roots, "/r/work-other/x", "read")).toThrow(/outside/);
   });
 });

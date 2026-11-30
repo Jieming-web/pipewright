@@ -482,13 +482,13 @@ const toolNames = (req: unknown) => (req as { tools?: { function: { name: string
 const sysPrompt = (req: unknown) => String((req as { messages: { role: string; content: unknown }[] }).messages.find((m) => m.role === "system")?.content);
 
 describe.sequential("runner 进程：激活工具 --tools 与思考级别（engine.md 激活工具、思考级别）", () => {
-  it("未给 --tools：激活工具清单中的全部工具（T24-2 只有 bash）", async () => {
+  it("未给 --tools：激活工具清单中的全部工具", async () => {
     const { launch, connect } = setup();
     const r = await launch([{ kind: "text", chunks: ["ok"] }]);
     const { client } = await connect(r);
     await client.start(task());
     expect(await client.waitForEnd()).toMatchObject({ type: "run.settled" });
-    expect(toolNames(r.s.requests[0])).toEqual(["bash"]);
+    expect(toolNames(r.s.requests[0])).toEqual(["read", "edit", "write", "bash"]);
     expect((await r.exit).code).toBe(0);
   }, T);
 
@@ -503,7 +503,7 @@ describe.sequential("runner 进程：激活工具 --tools 与思考级别（engi
     expect((await r.exit).code).toBe(0);
   }, T);
 
-  it.each(["", "nope", "read", "bash,read", "bash,", "bash,*", "*", "+bash", "-bash", "mcp__x", "BASH"])("--tools %j：不监听、非零退出、stderr 说明原因", async (tools) => {
+  it.each(["", "nope", "grep", "bash,grep", "bash,", "bash,*", "*", "+bash", "-bash", "mcp__x", "BASH"])("--tools %j：不监听、非零退出、stderr 说明原因", async (tools) => {
     const { p, groups, exits } = setup();
     const runner = spawnRunner({
       args: ["--import", "tsx", MAIN, "--port", "0", "--models", p("model/models.json"), "--workdir", p("work"), "--sessions-root", p("sessions"), `--tools=${tools}`], // = 形式：parseArgs 不会把 -bash 当成选项
