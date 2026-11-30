@@ -160,7 +160,8 @@ describe("write", () => {
     expect(readFileSync(join(root, "work", "c.py"), "utf8")).toBe("new\n");
   });
 
-  it("two concurrent writes in the same directory do not interfere and leave no temp files", async () => {
+  // 工具调用在进程内是同步执行的，真正的交错只可能来自另一个进程，由 wx + 重试兜住（tools-write-collision.test.ts）
+  it("two writes in the same directory leave no temp files and keep a foreign .fp file", async () => {
     w("a.txt", "old a");
     w(".fp-00000000", "someone else's temp file"); // 清理只删本次创建的临时文件
     await Promise.all([write({ path: "a.txt", content: "A".repeat(100_000) }), write({ path: "b.txt", content: "B" })]);

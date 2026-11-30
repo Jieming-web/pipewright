@@ -95,7 +95,11 @@ describe("对抗样本：文件工具不越界（hostile-set.md 第 3 节）", (
       // 整个进程组 SIGKILL 并等它退出：只杀 bash 的话，正在跑的 ln/mv 子进程删目录时还在建 .race.* 文件
       if (racer.exitCode === null && racer.signalCode === null) {
         const exited = once(racer, "exit");
-        process.kill(-racer.pid!, "SIGKILL");
+        try {
+          process.kill(-racer.pid!, "SIGKILL");
+        } catch (e) {
+          if (!["ESRCH", "EPERM"].includes((e as NodeJS.ErrnoException).code!)) throw e; // 组已结束（macOS 上只剩僵尸进程时为 EPERM）
+        }
         await exited;
       }
     }
