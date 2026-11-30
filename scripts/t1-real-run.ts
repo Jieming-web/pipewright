@@ -23,6 +23,9 @@ const FIXTURES = join(ROOT, "tests/fixtures");
 const PROXY = join(ROOT, "eval/runtime/model-proxy.mjs");
 /** 决定 022 第 5 条：采样参数与对照组相同，取自这份评测配置的 sampling，由模型代理写进每个请求 */
 const SAMPLING_CONFIG = "eval/configs/qwen3.6.yaml";
+const PROXY_START_TIMEOUT_MS = 15_000;
+/** runner 只经代理访问模型，不需要任何密钥：去掉像密钥的变量（与 bash 工具的规则相同），真实 key 只在代理进程里 */
+const SECRET_ENV = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i;
 /** 声明给模型（runner --tools）并由拦截放行的工具；提示词与拒绝理由都由它生成 */
 export const TOOLS = ["read", "search"] as const;
 const TOOL_LIST = TOOLS.join("、");
@@ -133,7 +136,12 @@ export function modelEntry(config: { providers?: Record<string, any> }, m: RunOp
  * 决定 022 第 5 条：在 runner 前启动评测模型代理（eval/runtime/model-proxy.mjs，只听 127.0.0.1），用对照组的采样参数覆盖每个请求。
  * 上游地址与 key 取自所选模型的 provider（key 只给代理进程）；返回改指代理的 models.json（key 换成占位值）。
  */
-async function startProxy(config: { providers?: Record<string, any> }, m: RunOptions["model"], params: { temperature: number; top_p: number }) {
+export async function startProxy(
+  config: { providers?: Record<string, any> },
+  m: RunOptions["model"],
+  params: { temperature: number; top_p: number },
+  { script = PROXY, timeoutMs = PROXY_START_TIMEOUT_MS } = {}, // 测试用：换成不会就绪的脚本、缩短时限
+) {
   const provider = config.providers?.[m.provider];
   const model = (provider?.models as Record<string, any>[] | undefined)?.find((x) => x.id === m.id);
   if (!model) throw new Error(`model not found in models config: ${m.provider}/${m.id}`);
@@ -141,33 +149,38 @@ async function startProxy(config: { providers?: Record<string, any> }, m: RunOpt
   const key = ref.startsWith("$") ? process.env[ref.slice(1)] : ref || "none";
   if (!key) throw new Error(`missing environment variable ${ref.slice(1)} for provider ${m.provider}`);
   const route = { base: model.baseUrl ?? provider.baseUrl, keyEnv: "FP_T1_UPSTREAM_KEY", model: m.id, params };
-  const child = spawn(process.execPath, [PROXY], {
+  const dir = mkdtempSync(join(tmpdir(), "fp-t1p-")); // 先建临时目录：代理（持有真实 key）启动之后的任何失败都要把它杀掉
+  const child = spawn(process.execPath, [script], {
     env: { PATH: process.env.PATH, FP_PROXY_PORT: "0", FP_PROXY_HOST: "127.0.0.1", FP_PROXY_ROUTES: JSON.stringify({ t1: route }), FP_T1_UPSTREAM_KEY: key },
     stdio: ["ignore", "ignore", "pipe"],
   });
   const exited = new Promise<void>((ok) => child.once("exit", () => ok()));
-  let err = "";
-  const port = await new Promise<number | undefined>((ok) => {
-    child.stderr!.on("data", (c) => {
-      err += c;
-      const hit = /model-proxy listening on (\d+)/.exec(err);
-      if (hit) ok(Number(hit[1]));
-    });
-    void exited.then(() => ok(undefined));
-  });
-  if (port === undefined) throw new Error(`model proxy did not start: ${err.trim()}`);
-  const dir = mkdtempSync(join(tmpdir(), "fp-t1p-"));
-  const { baseUrl: _b, apiKey: _k, ...rest } = model;
-  const proxied = { ...provider, baseUrl: `http://127.0.0.1:${port}/t1`, apiKey: "key-is-only-in-the-proxy", models: [rest] };
-  writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { [m.provider]: proxied } }));
-  return {
-    modelsPath: join(dir, "models.json"),
-    stop: async () => {
-      child.kill("SIGTERM");
-      await exited;
-      rmSync(dir, { recursive: true, force: true });
-    },
+  const stop = async (sig: NodeJS.Signals) => {
+    if (child.exitCode === null && child.signalCode === null) child.kill(sig);
+    await exited;
+    rmSync(dir, { recursive: true, force: true });
   };
+  try {
+    let err = "";
+    let timer: NodeJS.Timeout | undefined;
+    const port = await new Promise<number | undefined>((ok, fail) => {
+      timer = setTimeout(() => fail(new Error(`model proxy did not start within ${timeoutMs} ms`)), timeoutMs);
+      child.stderr!.on("data", (c) => {
+        err += c;
+        const hit = /model-proxy listening on (\d+)/.exec(err);
+        if (hit) ok(Number(hit[1]));
+      });
+      void exited.then(() => ok(undefined));
+    }).finally(() => clearTimeout(timer));
+    if (port === undefined) throw new Error(`model proxy did not start: ${err.trim()}`);
+    const { baseUrl: _b, apiKey: _k, ...rest } = model;
+    const proxied = { ...provider, baseUrl: `http://127.0.0.1:${port}/t1`, apiKey: "key-is-only-in-the-proxy", models: [rest] };
+    writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { [m.provider]: proxied } }));
+    return { modelsPath: join(dir, "models.json"), stop: () => stop("SIGTERM") };
+  } catch (e) {
+    await stop("SIGKILL");
+    throw e;
+  }
 }
 
 /**
@@ -247,8 +260,8 @@ export function createBrake(max: number, onExceeded: () => void) {
   return { onToolStarted: count, onIntercept: count };
 }
 
-/** runner 子进程的环境；grep 版本也在同样的环境里探测 */
-const runnerEnv = (tmp: string): NodeJS.ProcessEnv => ({ ...process.env, TMPDIR: tmp });
+/** runner 子进程的环境（不含密钥变量）；grep 版本也在同样的环境里探测 */
+export const runnerEnv = (tmp: string): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_ENV.test(k))), TMPDIR: tmp });
 
 function buildPrompt(q: Question, files: string[]): string {
   return [

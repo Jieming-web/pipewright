@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createBrake, makeRepo, modelEntry, readRules, runAll, toolDecision, TOOLS } from "../../scripts/t1-real-run.js";
+import { spawnSync } from "node:child_process";
+import { createBrake, makeRepo, modelEntry, readRules, runAll, runnerEnv, startProxy, toolDecision, TOOLS } from "../../scripts/t1-real-run.js";
 
 // 10A2/10A4 调用方拦截：只放行 read 与 search（T24-5 起，原为 pi 的 grep），且路径须解析软链接后落在本题副本内、已存在（作者 2026-11-24 决定）
 let root: string;
@@ -164,5 +165,30 @@ describe("运行条件：模型配置条目", () => {
   it("配置里没有所选模型：条目为 null", () => {
     expect(modelEntry(config, { provider: "a", id: "nope" })).toEqual({ provider: null, model: null });
     expect(modelEntry(config, { provider: "zz", id: "m1" })).toEqual({ provider: null, model: null });
+  });
+});
+
+describe("模型代理：真实 key 只在代理进程里", () => {
+  it("runner 的环境不带密钥变量（runner 只经代理访问模型）", () => {
+    vi.stubEnv("DASHSCOPE_API_KEY", "sk-should-not-reach-runner");
+    vi.stubEnv("FP_SOME_TOKEN", "t");
+    try {
+      const env = runnerEnv("/tmp/x");
+      expect(env.DASHSCOPE_API_KEY).toBeUndefined();
+      expect(env.FP_SOME_TOKEN).toBeUndefined();
+      expect([env.PATH, env.TMPDIR]).toEqual([process.env.PATH, "/tmp/x"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it("代理在时限内没有就绪：结束代理进程、删临时目录并报错，不留持有 key 的进程", async () => {
+    const script = p("hang-proxy.mjs");
+    writeFileSync(script, "setInterval(() => {}, 1000);\n");
+    const temps = () => readdirSync(tmpdir()).filter((n) => n.startsWith("fp-t1p-"));
+    const before = temps();
+    const config = { providers: { a: { baseUrl: "http://127.0.0.1:9/v1", apiKey: "sk-literal", models: [{ id: "m1" }] } } };
+    await expect(startProxy(config, { provider: "a", id: "m1" }, { temperature: 1, top_p: 0.95 }, { script, timeoutMs: 300 })).rejects.toThrow("model proxy did not start within 300 ms");
+    expect(spawnSync("pgrep", ["-f", script], { encoding: "utf8" }).stdout).toBe("");
+    expect(temps()).toEqual(before);
   });
 });
