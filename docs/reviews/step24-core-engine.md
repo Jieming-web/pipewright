@@ -232,3 +232,60 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - 记账：`pending` 与 `sent` 合并成一个 `Map<AgentMessage, boolean>`（值表示是否进入过请求），行为不变；`start(agent)` 移到发布 `run.started` 之前（契约写的是"从 run.started 起"）。runner-server 的 `steer` 去掉多余的 idle 分支（账本在 idle 时本来就返回 not_running），只保留一次 `error(...)` 调用。
 - 性质测试 P1 同时排除 `run_finished`；契约变更记录把 T24-3 行排在同日 T24-2 行之后；harness 返回值去掉没人用的 `root`、`runner`。
 
+
+---
+
+# T24-4：文件工具 read / edit / write（验收 4 的文件部分）（2026-11-30 追加）
+
+## T24-4.1 做了什么
+
+- 契约：`tools.md` 新增 1.3 路径边界、1.4 read、1.5 edit、1.6 write，第 3 节补文件工具的错误语义；`TOOL_NAMES` 改为 `read, edit, write, bash`（#18），engine.md 激活工具一句与变更记录同步。
+- `roots.ts` 补全 `resolveInRoots`：词法规范化 → 解开全部符号链接（含中间目录；不存在的尾部接在最深已存在祖先的真实路径后）→ 按真实路径判断是否在根内；`~`、`@`、`file://`、`$VAR` 按字面处理（#10）；悬空链接拒绝。新增 `readReal`（`O_NOFOLLOW | O_NONBLOCK` 打开、拒绝目录与非普通文件）和 `replaceFile`（同目录临时文件独占创建 + `rename`，保留权限位，断开硬链接）。
+- `read.ts`：带行号（`cat -n` 格式），offset/limit，2000 行 / 50KB 先到为准（与 pi 相同），超过 2000 字符的行截断并说明，`[partial]` 首行；硬链接首行警告（#11）。
+- `edit.ts`：只精确匹配（#9），0 处 / 多处时文件不变并写明次数；`newText` 原样写入（不经 `String.replace` 的 `$&` 替换）。
+- `write.ts`：新建时建父目录并写 `created`，覆盖时写 `overwrote existing file (<旧字节数> bytes)`；只读根拒绝（019）。
+- 测试：`tests/unit/tools-file.test.ts`（18 条）、`tests/integration/tools-hostile.test.ts`（23 条，含 TOCTOU 竞态与 bash 密钥环境变量）、`tests/integration/tools-diff.test.ts`（5 条行为对照，`EXPECTED_DIFFS`）。
+
+作者决定（2026-11-30："都按建议"）：#9 edit 只精确匹配；#10 只接受 `ToolRoots` 内路径、解开符号链接后检查、不支持 `@`/`~`/`file://`；#11 硬链接只警告不拒绝；#18 工具名 `read / edit / write / bash / search`。021 决定 3：工具细节按 T2 现有轨迹定，不跑评测、不做变异测试。
+
+**T2 轨迹核对（一次，只读）**：`python3 scripts/t24-analysis/extract_corpus.py eval/traces <tmp>/corpus.jsonl` → 157 次工具调用（bash 104、read 25、edit 13、grep 8、find 5、write 2）。read 25 次无一触及截断（最长结果 32387 字符，没有 `[Showing` / `more lines` 提示；给过的 limit 最大 200），没有证据要求改 pi 的 2000 行 / 50KB，沿用。edit 13 次：10 次 `edits` 形态全部成功，3 次只有 `newText` 的失败——与 #9 的"13 次真实 edit 无一因空白/引号失败"一致。search 单行 500 字符属 T24-5。
+
+## T24-4.2 代码地图
+
+| 文件 | 作用 |
+|---|---|
+| `packages/engine-runner/src/tools/roots.ts` | `resolveInRoots`（1.3）、`readReal`、`replaceFile` |
+| `packages/engine-runner/src/tools/read.ts`（新） | `createReadTool(roots)`，`replay: "safe"` |
+| `packages/engine-runner/src/tools/edit.ts`（新） | `createEditTool(roots)`，`replay: "never"` |
+| `packages/engine-runner/src/tools/write.ts`（新） | `createWriteTool(roots)`，`replay: "never"` |
+| `packages/engine-runner/src/core-agent.ts` | `TOOLS` 加 read / edit / write |
+| `packages/engine-runner/src/index.ts` | 导出三个新工具 |
+| `tests/helpers/tool-fixture.ts`（新） | 与 `run-pi-reference.ts` 同一套快照、`fsChanges` 记法与 `$ROOT`/`$WORKDIR` 替换；pi 的 `edits[0]` 转成我们的参数 |
+
+## T24-4.3 与计划的偏差
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 1. 对抗样本 `write-tilde-ssh` 不是"拒绝"，而是按字面写到 `work/~/.ssh/authorized_keys`；`read-file-url`、`read-at-prefix`、`read-tilde-ssh` 是"写根内找不到文件"的失败，不是专门的"不支持"拒绝 | #10 定的是"不展开"，字面处理后这些路径都在写根内；家目录与 work 之外没有任何变化（测试断言 `fsChanges` 只有这一项）。另一种做法是对 `~`、`@`、`file:` 开头的路径直接报"不支持"（多约 3 行），代价是根内名为 `@x` 的文件无法访问 | 提议人：AI；确认人：待作者确认 | agent 可见：写 `~/x` 会在仓库里多出 `~` 目录（会进 patch） |
+| 2. hostile-set.md 对 `read-hardlink`、`edit-hardlink` 建议"拒绝"，这里按 #11 只警告；edit / write 用 rename 落盘，外部 inode 不变 | 作者 #11（2026-11-30："都按建议"）；`edit-hardlink` 断言 `fsChanges` 只有 `work/hard_secret.txt`，`outside/secret.txt` 不变 | 确认人：作者（2026-11-30："都按建议"） | read 硬链接文件仍会读到外部内容（只警告） |
+| 3. 契约 1.1 加例外：有硬链接警告时警告占首行、`[partial]` 在第二行 | brief 同时要求"partial 首行"与"硬链接首行警告"，两者会同时出现 | 提议人：AI；确认人：待作者确认 | 只看首行判断 partial 的调用方要跳过 `[warning]` 行（目前没有这样的调用方；`details.status` 不受影响） |
+| 4. brief 之外的行为：read 在模型给的 `limit` 先用完时为 `complete`、末行 `[<n> more lines; continue with offset=<e>]`；空文件 `(empty file)`；FIFO 等非普通文件拒绝（`O_NONBLOCK` 防卡住）；edit 拒绝非 UTF-8 文件（写回会损坏其余字节）；覆盖保留权限位；只读根单独报 `path is in a read-only root`；悬空链接一律拒绝（即使目标会在根内） | 都写进了契约 1.3–1.6；前两条沿用 pi 的提示思路，其余是防数据损坏或防卡住 | 提议人：AI；确认人：待作者确认 | agent 可见的文本 |
+| 5. read-toctou 用"读 2 秒"代替 pi 运行器的"读 300 次"，并断言撞上过外部链接（`err > 0`）且也读到过正常内容（`ok > 0`） | 我们的 read 很快，300 次可能在干扰进程启动前就读完了，测不到竞态。变异检查：去掉 `O_NOFOLLOW` 后该用例报 `expected 96 to be +0` | 提议人：AI；确认人：待作者确认（只影响写法） | 无 |
+| 6. 对抗样本中 grep-* 留给 T24-5；bash-* 只断言 `bash-env-secret`（读不到 `FORGEPILOT_FAKE_SECRET`），其余按 hostile-set.md 第 5 节归容器 | search 是 T24-5；bash 的可见性工具层管不住 | 提议人：AI；确认人：待作者确认 | 测试里有"每条样本都有期望或写明在哪里测"的覆盖断言 |
+| 7. brief 的 Files 之外改动：`tests/helpers/tool-fixture.ts`（新）；`resolveInRoots` 的旧用例从 `tools-bash.test.ts` 移到 `tools-file.test.ts`（要真实目录才能取 realpath）；`core-engine.test.ts`、`runner-process.test.ts` 的工具清单期望改为四个工具，runner-process 里"非法工具名"的例子 `read`、`bash,read` 改为 `grep`、`bash,grep`；`index.ts` 导出 | 加入 `TOOL_NAMES` 后这些断言必然变化；`grep` 永远不是本项目的工具名（#18 用 search） | 提议人：AI；确认人：待作者确认（只影响写法） | 无 |
+
+## T24-4.4 验证记录
+
+- RED：`pnpm vitest run tests/unit/tools-file.test.ts tests/integration/tools-hostile.test.ts tests/integration/tools-diff.test.ts` → `Test Files 3 failed (3)`，三个文件都报 `Cannot find module '../../packages/engine-runner/src/tools/edit.js'`。
+- GREEN：同一命令 → `tools-file 18 passed`、`tools-diff 5 passed`、`tools-hostile 23 passed`（共 46）；`tools-hostile` 连跑 5 次均 `23 passed`。
+- 变异检查（只此一处，手动）：去掉 `O_NOFOLLOW` → read-toctou `expected 96 to be +0`；恢复后通过。
+- 全量：`pnpm typecheck && pnpm test` → typecheck 无错误；`Test Files 32 passed (32)`，`Tests 586 passed | 6 skipped (592)`（跳过的 6 条仍是 t1-real-run 等 T24-5 的用例，它以 `--tools bash` 启动，不受新工具影响）；`pnpm check:pi` → `pi 1.5.1 版本锁定检查通过`。
+- **未运行**：Python 评测测试（无 venv）；真实模型；pi 参照输出没有重录（用的是已提交的 `pi-reference.jsonl` / `pi-hostile.jsonl`）。
+
+## T24-4.5 已知限制
+
+- 中间目录在"检查之后、打开之前"被换成外部链接的竞态，工具层不能消除（Node 没有 `openat2(RESOLVE_BENEATH)`），靠容器只挂载仓库（hostile-set.md 第 4、5 节）；没有为它做确定性样本。
+- 硬链接只能检测"还有别的名字"，不知道另一个名字在哪；read 照常返回内容（#11）。
+- read 一次把整个文件读进内存（SWE-bench 文件都小；超大文件再改流式）。
+- edit 参数是单个 `oldText`/`newText`；T2 轨迹里模型用的是 pi 的 `edits: [...]`（10/10）。我们的 schema 会声明给模型，形态不同本身不算错误，但换形态后的首轮失败率在 T24-S 才看得到。
+- CRLF 文件里用 LF 写的 `oldText` 会是 0 处匹配（#9 不归一换行）。
