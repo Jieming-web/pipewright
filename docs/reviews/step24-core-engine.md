@@ -408,3 +408,23 @@ engine-runner 不再依赖 `@earendil-works/pi-coding-agent`：`CoreEngine` 直�
 - 退出码 ≥ 2 且没有命中时一律 `failed`（契约的选择），即使只是个别文件无法读取。
 - `tools-diff.test.ts` 的 `shownLines` 把以 `[` 开头的命中行也当提示行去掉，没有修（现有样本不涉及）。
 - 以后的 Retriever 实现选项：`git grep --untracked`（作者 2026-11-30 记入账本，这次不做）。
+
+## T24-5.7 返修 2（2026-11-30 追加）
+
+作者原话（2026-11-30）："不用ollama接本地模型了"；"都先不用"；"022 确认，按草稿改规范"（决定 `decisions/022-pause-local-small-model.md`）。
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 14.（了结第 13 行，022 第 5 条）`scripts/t1-real-run.ts` 的 `runAll` 在跑题前启动 `eval/runtime/model-proxy.mjs`（复用，不复制）：上游地址与 key 取自所选模型的 provider（`$VAR` 引用在脚本里解析，key 只放进代理进程的环境），采样参数用 `yaml` 读 `eval/configs/qwen3.6.yaml` 的 `sampling`（temperature 1.0、top_p 0.95），runner 用改指代理的临时 models.json（key 换成占位值），跑完关代理、删临时文件。报告 `conditions.sampling` 为 `{temperature, top_p, maxTokens, source: "eval/configs/qwen3.6.yaml", note}`；`versions.sources` 加上代理脚本与该评测配置的哈希。只改脚本与测试，产品代码不动（计划第 121 行）。集成测试断言上游（假服务）收到的每个请求体都带 `temperature: 1`、`top_p: 0.95`，且与报告一致；单元测试：配置里没有所选模型、apiKey 引用的环境变量不存在时，`runAll` 在跑题前失败 | 022 第 5 条；作者原话见上 | 确认人：作者（2026-11-30，原话见上） | T1 报告的 `sampling` 字段；T1 重跑条件与对照组一致 |
+| 15.（022 第 5 条附带）`model-proxy.mjs` 加环境变量 `FP_PROXY_HOST`（缺省仍为 `0.0.0.0`，评测框架容器内不变），T1 脚本设为 `127.0.0.1` | 代理带着真实 key，在开发机上听 `0.0.0.0` 时局域网里谁都能借它调用模型；改动 1 行，由 t1-real-run 集成测试覆盖 | 提议人：AI；确认人：待作者确认 | 评测框架无影响 |
+| 16.（按建议 G）清理 pi 时代的采样检查：`modelEntry` 不再因 `samplingParamsByThinkingLevel` / `modelOverrides` 报错（runner 不读它们，采样参数由代理覆盖），`modelOverrides` 仍不进报告；测试里给假模型条目加 `samplingParams` 的写法删去 | 022 定了采样参数来源之后，这些检查不再对应任何实际请求 | 确认人：作者（2026-11-30："除以下三处外都按建议"） | 无 |
+| 17.（022 第 4 条）删去 `config/models.example.json` 的 `ollama` 条目；`tests/T1-regression.md` 第 3、4 行改为只跑百炼 API，"API 与本地之间切换只改配置"注明改由 T13 验证，第 4 行去掉"跳过"（T24-5 起无跳过）。录制样本 `tests/fixtures/pi-events/real-ollama-audit-event.jsonl` 及用它的单元测试保留。仓库里没有其他引用该条目的代码（`config/models.local.json` 是作者本机、未入库，没动） | 022 第 4 条；作者原话见上 | 确认人：作者（2026-11-30，原话见上） | 无 |
+| 18.（复审小问题）50KB 上限**只算命中行**（`<真实路径>:<行号>: <截断后的内容>` 加换行，不含 ` [line cut: …]` 后缀与 `[partial]` / `[warning]` 行），写进 retrieval.md 2.3（选只改文档这一较小的做法）；硬链接警告单数写 `1 hit file has`，复数 `<k> hit files have`（契约与代码同改，加复数测试） | 复审意见 | 提议人：AI；确认人：待作者确认（只影响写法） | agent 可见文本（单数） |
+
+**更正**（接 T24-5.5，原文不改）：T24-5.5 已知限制里"不看 `.gitignore`：`node_modules`、构建产物等也会搜到"一条已由返修 1 的默认排除目录解决（仍不读 `.gitignore`，但常见依赖与构建目录默认不搜）；"一整行先攒在内存里再截断"一条已由返修 1 的读取时截断解决（超长行只留前 500 字符）。
+
+验证（返修 2）：
+- RED：`pnpm vitest run tests/unit/t1-real-run.test.ts` → `Tests 2 failed | 43 passed`（`modelEntry` 仍因 `modelOverrides` 报错；`runAll` 没有在跑题前因缺模型 / 缺 key 失败）。硬链接单数：hostile 的期望与代码同一步改，没有单独看到 RED。
+- GREEN：`pnpm vitest run tests/unit/t1-real-run.test.ts tests/integration/t1-real-run.test.ts` → `Tests 58 passed (58)`；search、hostile、diff → `52 passed`；tools-hostile 连跑 3 次均 `28 passed`；跑完没有残留的 `model-proxy.mjs` 进程。
+- 全量：`pnpm typecheck` 无错误；`pnpm test` → `Tests 624 passed (624)`，无跳过；`pnpm check:pi` 通过。
+- 未运行：真实百炼请求（需要 key 与花费，T24-10 人工核对时跑）；Python 评测测试（`FP_PROXY_HOST` 缺省不变，评测框架行为不受影响，未实际跑）。
