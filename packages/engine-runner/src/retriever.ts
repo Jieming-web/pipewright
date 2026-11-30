@@ -90,7 +90,7 @@ export function createGrepRetriever(roots: ToolRoots): Retriever {
         status: notes.length ? "partial" : "complete",
         hits,
         ...(notes.length && { missing: notes.join("; ") }),
-        ...(linked.length && { warning: `[warning] ${linked.length} hit files have multiple hard links; another name may be outside the tool roots: ${list}` }),
+        ...(linked.length && { warning: `[warning] ${linked.length === 1 ? "1 hit file has" : `${linked.length} hit files have`} multiple hard links; another name may be outside the tool roots: ${list}` }),
       };
     },
   };

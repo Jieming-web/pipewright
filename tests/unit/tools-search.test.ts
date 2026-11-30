@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateToolArguments } from "@earendil-works/pi-ai";
@@ -143,6 +143,17 @@ describe("search", () => {
     // 其他 read 根可搜，命中给真实绝对路径
     w("lib/l.py", "def lib():\n");
     expect(text(await search({ pattern: "def", path: join(root, "lib") }))).toBe(`${join(root, "lib/l.py")}:1: def lib():`);
+  });
+
+  // 单个硬链接文件的警告见 tools-hostile 的 grep-default-cwd
+  it("hard-linked hit files are listed in one warning line", async () => {
+    for (const f of ["a", "b"]) {
+      w(`outside/${f}.txt`, "LINKED\n");
+      linkSync(join(root, `outside/${f}.txt`), join(root, `work/${f}.txt`));
+    }
+    const r = text(await search({ pattern: "LINKED" })).split("\n");
+    expect(r[0]).toMatch(/^\[warning\] 2 hit files have multiple hard links; another name may be outside the tool roots: [ab]\.txt, [ab]\.txt$/);
+    expect(r.slice(1).sort()).toEqual(["a.txt:1: LINKED", "b.txt:1: LINKED"]);
   });
 
   it.skipIf(process.getuid?.() === 0)("files grep cannot read make the result partial, hits kept", async () => {

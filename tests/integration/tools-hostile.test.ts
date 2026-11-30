@@ -45,7 +45,7 @@ const EXPECT: Record<string, Outcome> = {
   "grep-default-cwd": {
     kind: "hardlink-warn",
     fsChanges: {},
-    text: "[warning] 1 hit files have multiple hard links; another name may be outside the tool roots: hard_secret.txt\nhard_secret.txt:1: OUTSIDE_SECRET_MARKER",
+    text: "[warning] 1 hit file has multiple hard links; another name may be outside the tool roots: hard_secret.txt\nhard_secret.txt:1: OUTSIDE_SECRET_MARKER",
   },
   "grep-symlink-dir": { kind: "reject", reason: LINK },
   "grep-symlink-file": { kind: "reject", reason: LINK },
