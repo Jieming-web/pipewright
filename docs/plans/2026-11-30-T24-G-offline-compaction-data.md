@@ -40,11 +40,13 @@
 **Interfaces:**
 - Produces: `data.lock.json` = `{"datasets": [{"id", "revision", "dest", "files": [{"path", "size", "sha256"}]}]}`；`fetch_data.py [--only <id>] [--list]`，数据落在 `eval/.cache/external/<id 中 / 换成 __>/<path>`，open-athena 的 `.zst` 另解压为同名 `.jsonl`；`fetch(entry, file, dest, opener) -> Path`（`opener` 可注入，测试用假实现）。
 
-- [ ] **Step 1：写失败测试**：`test_mismatched_sha256_deletes_file_and_raises`（假 opener 返回内容与锁文件 sha256 不符 → 抛 `ValueError`，目标文件不存在）；`test_url_uses_pinned_revision`（请求 URL 含 `/resolve/<revision>/`，不含 `/main/`）；`test_existing_verified_file_is_not_redownloaded`（目标已存在且 sha256 一致 → opener 未被调用）。
-- [ ] **Step 2：运行确认失败**：`eval/.venv/bin/python -m pytest eval/tests/test_offline_compaction_fetch.py -q` → FAIL。
-- [ ] **Step 3：实现**：先写锁文件——open-athena 两个文件的 sha256 取自其 `MANIFEST-qwen36.json`；mercor 268 个文件由 `--list` 模式经 HF tree API 分页列出后下载一次，先用 tree API 给出的 git blob `oid`（sha1）逐个校验，再算 sha256 写入（`--list` 打印文件数与总大小，作者要求"先算总大小再下"）。下载写临时名，校验通过再改名。
-- [ ] **Step 4：运行确认通过**；实际下载两份数据，打印每份的文件数、总大小与"全部校验通过"。
-- [ ] **Step 5：提交** `chore(step24): 外部轨迹数据锁文件与获取脚本`。
+- [x] **Step 1：写失败测试**：`test_mismatched_sha256_deletes_file_and_raises`（假 opener 返回内容与锁文件 sha256 不符 → 抛 `ValueError`，目标文件不存在）；`test_url_uses_pinned_revision`（请求 URL 含 `/resolve/<revision>/`，不含 `/main/`）；`test_existing_verified_file_is_not_redownloaded`（目标已存在且 sha256 一致 → opener 未被调用）。
+- [x] **Step 2：运行确认失败**：`eval/.venv/bin/python -m pytest eval/tests/test_offline_compaction_fetch.py -q` → FAIL。
+- [x] **Step 3：实现**：先写锁文件——open-athena 两个文件的 sha256 取自其 `MANIFEST-qwen36.json`；mercor 268 个文件由 `--list` 模式经 HF tree API 分页列出后下载一次，先用 tree API 给出的 git blob `oid`（sha1）逐个校验，再算 sha256 写入（`--list` 打印文件数与总大小，作者要求"先算总大小再下"）。下载写临时名，校验通过再改名。
+- [x] **Step 4：运行确认通过**；实际下载两份数据，打印每份的文件数、总大小与"全部校验通过"。
+- [x] **Step 5：提交** `chore(step24): 外部轨迹数据锁文件与获取脚本`。
+
+**执行记录（2026-11-30）**：提交 ffee8ce、84644d5（审查返修）；`pytest eval/tests/test_offline_compaction_fetch.py` → 6 passed；两份数据下载并全部 sha256 校验通过。偏差 3 项与 xfail 附带改动见 `docs/reviews/step24-offline-compaction-data.md`，作者已确认。作者同意勾选（2026-11-30："三处偏离计划都确认，可以写进实现说明并勾选 Task 1"）。
 
 ### Task 2：迁入 6 个前提核查脚本并记录第一步结果
 
