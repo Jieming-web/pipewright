@@ -3,7 +3,8 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { groupAlive, killGroup, spawnRunner, type EngineClient, type RunnerProcess } from "../../packages/engine-client/src/index.js";
+import { groupAlive, killGroup, spawnRunner, STOP_TIMEOUT_MS, type EngineClient, type RunnerProcess } from "../../packages/engine-client/src/index.js";
+import { CLEANUP_LIMIT_MS } from "../../packages/engine-runner/src/core-engine.js";
 import { parseRunnerMessage, type ProtocolError, type RunnerMessage, type SequencedEvent, type StartTask } from "../../packages/engine-protocol/src/index.js";
 import { fakeModelsJson, startFakeOpenAIServer, TOOL, type FakeOpenAIServer, type ScriptedTurn } from "../helpers/fake-openai-server.js";
 import { fifoReader, fillFifo } from "../helpers/fifo.js";
@@ -469,8 +470,8 @@ describe.sequential("runner 进程：清理失败与超时（故障注入）", (
       // 启动者的停止时限（engine.md 进程退出，默认 10 秒，从发出取消起算）：到时未退出就强杀 runner 的整个进程组，按非零退出处理
       const stopped = await r.runner.stop();
       expect(stopped.forced || stopped.code === 1).toBe(true); // 卡在退出（强杀）或自行以 1 退出
-      // 外部计时：终止事件约 5 秒后才到、stop() 更晚才调用，时限仍须从取消起算
-      expect(stopped.at - t0).toBeLessThan(10_000 + 1000);
+      // 外部计时：从取消起算约 STOP_TIMEOUT_MS；若从终止事件（取消后至少 CLEANUP_LIMIT_MS 才到）或更晚的 stop() 起算，则不少于 STOP_TIMEOUT_MS + CLEANUP_LIMIT_MS。取中点，两侧各留 CLEANUP_LIMIT_MS / 2
+      expect(stopped.at - t0).toBeLessThan(STOP_TIMEOUT_MS + CLEANUP_LIMIT_MS / 2);
       expect(groupAlive(groups[0]!)).toBe(false);
     } finally {
       closeSync(fd);

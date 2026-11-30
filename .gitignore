@@ -16,3 +16,4 @@ config/auth.json
 config/models-store.json
 eval/runs/
 eval/.cache/
+test-results/
