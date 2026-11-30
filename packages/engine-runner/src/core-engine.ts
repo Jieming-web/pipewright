@@ -2,6 +2,7 @@ import type { Agent, AgentEvent } from "@earendil-works/pi-agent-core";
 import type { SequencedEvent, StartTask, TerminalEvent } from "@forgepilot/engine-protocol";
 import { createCoreAgent, type ThinkingLevel } from "./core-agent.js";
 import { convertCoreEvent } from "./core-event-converter.js";
+import { debugLog } from "./debug-log.js";
 import type { createInterceptCoordinator } from "./intercept-coordinator.js";
 import { createRawEventRecorder } from "./raw-event-recorder.js";
 import { createRunEvents } from "./run-events.js";
@@ -79,7 +80,7 @@ export class CoreEngine {
               for (const step of [
                 () => coordinator.cancelAll("cancelled"),
                 () => abort.abort(),
-                () => agent?.abort(), // 中止模型请求与工具（bash 整组 SIGKILL）；之后 core 不再执行新的工具调用
+                () => (debugLog("stop: agent.abort"), agent?.abort()), // 中止模型请求与工具（bash 整组 SIGKILL）；之后 core 不再执行新的工具调用
                 () => killProcessGroups?.(), // 工具留下的后台进程（tools.md 1.2）；放在等待之前，等待超时也已执行
                 () => agent?.waitForIdle(), // 等 agent_end 的监听器跑完，之后不会再有事件
                 () => { // core 已停下：送达报告是清理中放行的第二种进度事件（engine.md 2.3），先 queued 后 no_response

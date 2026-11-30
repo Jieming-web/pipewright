@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { debugLog } from "../debug-log.js";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { ToolError, toolResult } from "./result.js";
 import type { ToolRoots } from "./roots.js";
@@ -42,6 +43,8 @@ function run(cwd: string, { command, timeoutSec = BASH_DEFAULT_TIMEOUT_SEC }: Pa
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_ENV.test(k)));
     // detached：子进程单独成进程组，超时或中止时整组 SIGKILL
     const child = spawn("bash", ["-c", command], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    debugLog(`bash spawn() returned pid=${child.pid}`);
+    child.once("spawn", () => debugLog(`bash spawn event pid=${child.pid}`));
     if (child.pid !== undefined) processGroups.add(child.pid);
     let out = "";
     let total = 0;
@@ -53,7 +56,11 @@ function run(cwd: string, { command, timeoutSec = BASH_DEFAULT_TIMEOUT_SEC }: Pa
       killed ??= why;
       try {
         process.kill(-child.pid!, "SIGKILL");
-      } catch {} // 进程组已不存在
+        debugLog(`bash kill(-${child.pid}) ${why} ok`);
+      } catch (e) {
+        // 进程组已不存在
+        debugLog(`bash kill(-${child.pid}) ${why} ${(e as NodeJS.ErrnoException).code}`);
+      }
     };
     const onData = (s: string) => {
       total += s.length;
@@ -62,7 +69,7 @@ function run(cwd: string, { command, timeoutSec = BASH_DEFAULT_TIMEOUT_SEC }: Pa
       if (exit) grace?.refresh();
     };
     const timer = setTimeout(() => kill(`timed out after ${timeoutSec} s`), timeoutSec * 1000);
-    const onAbort = () => kill("aborted");
+    const onAbort = () => (debugLog(`bash abort received pid=${child.pid}`), kill("aborted"));
     if (signal?.aborted) onAbort();
     else signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -96,6 +103,7 @@ function run(cwd: string, { command, timeoutSec = BASH_DEFAULT_TIMEOUT_SEC }: Pa
       reject(new ToolError(`failed to start bash: ${e.message}`));
     });
     child.once("exit", (code, sig) => {
+      debugLog(`bash exit pid=${child.pid} code=${code} signal=${sig}`);
       exit = { code, signal: sig };
       grace = setTimeout(finish, EXIT_STDIO_GRACE_MS);
     });

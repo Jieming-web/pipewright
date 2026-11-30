@@ -11,6 +11,7 @@ import { fifoReader, fillFifo } from "../helpers/fifo.js";
 
 // 跨真实子进程边界：9A CLI 启动 runner，9B 客户端调用。退出证据只用退出码、工具进程组、延迟 marker 与临时目录，不加产品诊断消息
 const MAIN = join(import.meta.dirname, "../../packages/engine-runner/src/main.ts");
+const REPO = join(import.meta.dirname, "../..");
 const TERMINAL = new Set(["run.settled", "run.failed", "run.cancelled"]);
 const TOOL_SLEEP_S = 2;
 
@@ -35,9 +36,18 @@ function setup() {
   let finished = false;
 
   // 测试失败或超时也执行：先按进程组兜底杀掉 runner 与工具并等 runner 被回收，再关客户端、假模型服务、删临时目录
-  onTestFinished(async () => {
+  const stderrs: (() => string)[] = [];
+
+  onTestFinished(async ({ task }) => {
     finished = true;
     try {
+      // 失败时把 runner 调试日志与 stderr 存到 test-results/（git 忽略），临时目录随后删除
+      if (task.result?.state === "fail") {
+        const out = join(REPO, "test-results", `runner-${new Date().toISOString().replace(/[:.]/g, "-")}.log`);
+        mkdirSync(join(REPO, "test-results"), { recursive: true });
+        const debug = existsSync(p("runner-debug.log")) ? readFileSync(p("runner-debug.log"), "utf8") : "";
+        writeFileSync(out, `# ${task.name}\n# debug log\n${debug}# stderr\n${stderrs.map((e) => e()).join("\n---\n")}\n`);
+      }
       for (const g of groups) killGroup(g);
       await Promise.all(exits);
       await Promise.all(clients.map((c) => c.close()));
@@ -59,10 +69,11 @@ function setup() {
     writeFileSync(p("model/models.json"), JSON.stringify(fakeModelsJson(s.baseUrl)));
     const runner = spawnRunner({
       args: ["--import", "tsx", MAIN, "--port", "0", "--models", p("model/models.json"), "--workdir", p("work"), "--sessions-root", p("sessions"), "--idle-timeout-ms", "10000", ...args],
-      env: { ...process.env, ...env },
+      env: { ...process.env, FP_RUNNER_DEBUG_LOG: p("runner-debug.log"), ...env },
       stopTimeoutMs,
     });
     if (runner.pid !== undefined) groups.push(runner.pid);
+    stderrs.push(runner.stderr);
     exits.push(runner.exit);
     const port = await runner.listening;
     return { s, port, runner, exit: runner.exit, err: runner.stderr, listeningAt: performance.now() };
@@ -227,10 +238,11 @@ describe.sequential("runner 进程：取消与断线", () => {
     await client.close();
     await expect(client.waitForEnd()).rejects.toThrow(/closed/);
     const exit = await r.exit;
+    // 先查工具确实被杀，再查时间：失败时能区分"工具没被杀、runner 等它跑完"与"runner 只是卡顿"
+    await toolGone(tool);
     expect(exit.code).toBe(0);
     expect(exit.at - closedAt).toBeLessThan(DISCONNECT_EXIT_MS);
     expect(exit.at).toBeLessThan(tool.at + TOOL_SLEEP_S * 1000); // 没有等工具自然结束
-    await toolGone(tool);
   }, T);
 
   it("等待决定时重复取消：只有一个 run.cancelled、无协议错误，工具不执行，以 0 退出", async () => {
@@ -434,7 +446,7 @@ describe.sequential("runner 进程：清理失败与超时（故障注入）", (
     const r = await launch([{ kind: "text", chunks: ["ok"] }], ["--record-pi-events", p("raw.fifo")]);
     const { client } = await connect(r);
     await client.start(task());
-    expect(await client.waitForEnd()).toMatchObject({ type: "run.failed", reason: expect.stringMatching(/cleanup failed: timed out after 5000 ms/) });
+    expect(await client.waitForEnd()).toMatchObject({ type: "run.failed", reason: expect.stringContaining(`cleanup failed: timed out after ${CLEANUP_LIMIT_MS} ms`) });
     // 阻塞的系统调用会让 process.exit 卡在 libuv 线程池的回收上：持续读空管道解除阻塞，才能观察到 runner 自己给出的退出码。
     // 读端在 runner 退出前一直保持打开：关闭会让写入改得 EPIPE，不再是本测试要观察的路径
     const buf = Buffer.alloc(65536);

@@ -1,5 +1,6 @@
 import { parseClientMessage, type ProtocolError, type RunnerMessage } from "@forgepilot/engine-protocol";
 import { WebSocket, WebSocketServer } from "ws";
+import { debugLog } from "./debug-log.js";
 import { createInterceptCoordinator } from "./intercept-coordinator.js";
 import type { ThinkingLevel } from "./core-agent.js";
 import { CLEANUP_LIMIT_MS, CoreEngine } from "./core-engine.js";
@@ -91,6 +92,7 @@ export async function startRunnerServer(opts: {
       clearTimeout(idle);
       let ok = true;
       if (run) {
+        debugLog(`finish: state=${state}`);
         if (state === "running") {
           state = "stopping";
           engine.cancel().catch(() => {}); // 结果经 run 报告
@@ -106,6 +108,7 @@ export async function startRunnerServer(opts: {
       await Promise.race([new Promise((r) => wss.close(r)), new Promise((r) => (timer = setTimeout(r, CLIENT_CLOSE_MS)))]);
       clearTimeout(timer);
       for (const ws of wss.clients) ws.terminate();
+      debugLog(`finish: done ok=${ok}`);
       resolveDone({ ok });
     })());
 
@@ -153,7 +156,7 @@ export async function startRunnerServer(opts: {
     client = ws;
     idle.refresh(); // 连接后重新计算未启动的空闲时间
     ws.on("message", (data) => onMessage(String(data)));
-    ws.on("close", () => void finish()); // 断线：取消并退出，不等重连
+    ws.on("close", (code) => (debugLog(`ws close code=${code}`), void finish())); // 断线：取消并退出，不等重连
   });
 
   return { port: (wss.address() as { port: number }).port, close: finish, done };

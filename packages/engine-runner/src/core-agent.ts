@@ -5,6 +5,7 @@ import { clampThinkingLevel, type AssistantMessage } from "@earendil-works/pi-ai
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import type { RunSnapshot, StartTask } from "@forgepilot/engine-protocol";
 import type { createInterceptCoordinator } from "./intercept-coordinator.js";
+import { debugLog } from "./debug-log.js";
 import { loadModel } from "./model-config.js";
 import { withRetry } from "./model-request-retry.js";
 import { createGrepRetriever } from "./retriever.js";
@@ -77,8 +78,10 @@ export async function createCoreAgent(opts: {
       for (const g of processGroups)
         try {
           process.kill(-g, "SIGKILL");
+          debugLog(`killProcessGroups kill(-${g}) ok`);
         } catch (e) {
           const code = (e as NodeJS.ErrnoException).code;
+          debugLog(`killProcessGroups kill(-${g}) ${code}`);
           if (code !== "ESRCH" && code !== "EPERM") first ??= { e };
         }
       if (first) throw first.e;
