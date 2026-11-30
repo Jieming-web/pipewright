@@ -84,23 +84,37 @@ def list_tree(entry: dict) -> list[dict]:
     return files
 
 
+def verify_tree_file(x: dict, data: bytes, dest: Path) -> Path:
+    """tree API 条目是外部输入：路径必须落在 dest 内，内容须与 git blob oid 和大小一致（LFS 文件会因 oid 不符而失败）。"""
+    target = (dest / x["path"]).resolve()
+    if not target.is_relative_to(dest.resolve()):
+        raise ValueError(f"path outside cache: {x['path']}")
+    if git_blob_sha1(data) != x["oid"] or len(data) != x["size"]:
+        raise ValueError(f"oid/size mismatch for {x['path']}")
+    return target
+
+
+def decompress(zst: Path) -> Path:
+    """每次都重新解压到 .part 再改名：被杀留下的半截 .jsonl 或 .zst 更新后的旧 .jsonl 都会被替换。"""
+    out, part = zst.with_suffix(""), zst.with_suffix(".part")
+    try:
+        subprocess.run(["zstd", "-q", "-d", "-f", "-o", str(part), str(zst)], check=True)
+        part.replace(out)
+    finally:
+        part.unlink(missing_ok=True)
+    return out
+
+
 def pin(lock: dict, entry: dict) -> None:
     dest = dest_dir(entry)
     pinned = []
     for x in list_tree(entry):
-        target = dest / x["path"]
-        tmp = target.with_name(target.name + ".part")
-        try:
-            _download(url_for(entry, x["path"]), tmp, _open)
-            data = tmp.read_bytes()
-            lfs = x.get("lfs") or {}
-            ok = (hashlib.sha256(data).hexdigest() == lfs["oid"]) if lfs else (git_blob_sha1(data) == x["oid"])
-            if not ok or len(data) != x["size"]:
-                raise ValueError(f"oid/size mismatch for {entry['id']}:{x['path']}")
-            tmp.replace(target)
-        finally:
-            tmp.unlink(missing_ok=True)
-        pinned.append({"path": x["path"], "size": x["size"], "sha256": sha256_of(target)})
+        with _open(url_for(entry, x["path"])) as r:
+            data = r.read()  # mercor 单文件最大 6.7 MB
+        target = verify_tree_file(x, data, dest)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)  # 写坏了也无妨：fetch 会因 sha256 不符重下
+        pinned.append({"path": x["path"], "size": x["size"], "sha256": hashlib.sha256(data).hexdigest()})
     entry["files"] = sorted(pinned, key=lambda f: f["path"])
     LOCK.write_text(json.dumps(lock, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(f"pinned {entry['id']}: {len(pinned)} files, {sum(f['size'] for f in pinned) / 1e6:.1f} MB")
@@ -113,9 +127,13 @@ def main() -> int:
     ap.add_argument("--only")
     a = ap.parse_args()
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
-    entries = [e for e in lock["datasets"] if a.only in (None, e["id"])]
+    entries = [e for e in lock["datasets"] if (a.pin or a.only) in (None, e["id"])]
+    if not entries:
+        ap.error(f"unknown dataset id: {a.pin or a.only}")
     if a.pin:
-        pin(lock, next(e for e in lock["datasets"] if e["id"] == a.pin))
+        if "prefix" not in entries[0]:
+            ap.error(f"{a.pin} has no prefix to pin; its files are pinned by hand")
+        pin(lock, entries[0])
         return 0
     for e in entries:
         if a.list:
@@ -128,8 +146,8 @@ def main() -> int:
         dest = dest_dir(e)
         for f in e["files"]:
             p = fetch(e, f, dest)
-            if p.suffix == ".zst" and not p.with_suffix("").exists():
-                subprocess.run(["zstd", "-q", "-d", "-o", str(p.with_suffix("")), str(p)], check=True)
+            if p.suffix == ".zst":
+                decompress(p)
         print(f"{e['id']}: {len(e['files'])} files verified ({sum(f['size'] for f in e['files']) / 1e6:.1f} MB) -> {dest}")
     return 0
 
