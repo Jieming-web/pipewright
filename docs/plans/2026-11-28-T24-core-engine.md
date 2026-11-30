@@ -273,6 +273,6 @@ Node v24.15.0、pnpm 10.34.9、Docker 29.3.1 可用；pi-agent-core / pi-ai / pi
 
 ### T24-10：收尾（验收 3 人工部分；workflow 3.4）
 
-- [ ] **Step 1**：按 `tests/T1-regression.md` 跑 T1 第 3、4 条的人工核对（Qwen API 5 题 + Ollama 小模型，先报价，约几分钱），结果写进实现说明。
+- [ ] **Step 1**：按 `tests/T1-regression.md` 跑 T1 第 3、4 条的人工核对（Qwen API 5 题，先报价，约几分钱；~~+ Ollama 小模型~~ 2026-11-30 由 022 删去），结果写进实现说明。
 - [ ] **Step 2**：写 `docs/reviews/step24-core-engine.md`（模版 `docs/templates/review.md`）：spike 结论、性质测试结果、行为对照、对抗样本结果、偏差表（每个 # 决定引作者原话）、验收 1–9 核对、冒烟花费、预测登记的 commit hash。
 - [ ] **Step 3**：T1 与 T24 按 workflow 3.4 收尾关卡（含讲解自测），作者同意后才标 `[x]`。
