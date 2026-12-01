@@ -57,8 +57,10 @@
 - Consumes: Task 1 的数据路径。
 - Produces: `check_premises.arm_stats(path) -> dict`（键名与现有 `premises.json` 相同）；`mercor_traj_check.check(traj: dict) -> dict`（`calls`、`assistant_msgs`、`zero_prompt_calls`、`max_prompt`、`chars_per_token`、`residual_p50`）。
 
-- [ ] **Step 1：写失败测试**（合成样本：open-athena 2 题——1 题含 1 次截断输出与 1 条格式错误 user 消息，1 题含 2 个 attempt；mercor 1 条——第 3 次调用 `prompt_tokens=0`）：`test_usage_coverage_and_truncation_counts`（`assistant_with_usage == assistant_msgs`，`tool_truncated == 1`）；`test_multi_attempt_rows_are_counted`；`test_negative_increment_after_format_error`（`negative_increments == 1`）；`test_zero_prompt_calls_are_skipped`（`zero_prompt_calls == [2]`，残差不含该步）。
-- [ ] **Step 2：运行确认失败** → FAIL。
-- [ ] **Step 3：迁入并改成可导入的函数**（保留现有 CLI 与输出格式）；写记录文件：命令、数据 revision、关键数字（usage 覆盖 36,394/36,394；残差 p10/p50/p90 = 33/33/46，n=5,405；截断 569/35,901；Verified 最终上下文去思考 p50/p95/max = 36,935/81,218/128,312，n=498；mercor 最大 prompt p50/p90/p95/max = 25,124/162,098/195,003/261,793，n=267）与"受哪些因素影响"。
-- [ ] **Step 4：运行确认通过**：pytest 全绿；在真实数据上重跑 6 个脚本，数字与记录文件一致（不一致就停下报告）。
-- [ ] **Step 5：提交** `chore(step24): 外部轨迹前提核查脚本迁入仓库`；停下等作者确认后开始第二步。
+- [x] **Step 1：写失败测试**（合成样本：open-athena 2 题——1 题含 1 次截断输出与 1 条格式错误 user 消息，1 题含 2 个 attempt；mercor 1 条——第 3 次调用 `prompt_tokens=0`）：`test_usage_coverage_and_truncation_counts`（`assistant_with_usage == assistant_msgs`，`tool_truncated == 1`）；`test_multi_attempt_rows_are_counted`；`test_negative_increment_after_format_error`（`negative_increments == 1`）；`test_zero_prompt_calls_are_skipped`（`zero_prompt_calls == [2]`，残差不含该步）。
+- [x] **Step 2：运行确认失败** → FAIL。
+- [x] **Step 3：迁入并改成可导入的函数**（保留现有 CLI 与输出格式）；写记录文件：命令、数据 revision、关键数字（usage 覆盖 36,394/36,394；残差 p10/p50/p90 = 33/33/46，n=5,405；截断 569/35,901；Verified 最终上下文去思考 p50/p95/max = 36,935/81,218/128,312，n=498；mercor 最大 prompt p50/p90/p95/max = 25,124/162,098/195,003/261,793，n=267）与"受哪些因素影响"。
+- [x] **Step 4：运行确认通过**：pytest 全绿；在真实数据上重跑 6 个脚本，数字与记录文件一致（不一致就停下报告）。
+- [x] **Step 5：提交** `chore(step24): 外部轨迹前提核查脚本迁入仓库`；停下等作者确认后开始第二步。
+
+**执行记录（2026-11-30）**：在 worktree `.claude/worktrees/step-24-offline`、分支 `step-24-offline` 上执行（作者要求隔离）；提交 5f52307、5325c15（审查返修）；`pytest eval/tests/test_offline_compaction_premises.py eval/tests/test_offline_compaction_fetch.py` → 14 passed，变异检查 6/6；真实数据重跑与记录一致。偏差 7 项见 `docs/reviews/step24-offline-compaction-data.md` Task 2 节，作者已确认。作者同意勾选（2026-11-30："7 处偏差全部确认……写进实现说明，然后在计划里勾选 Task 2"）。

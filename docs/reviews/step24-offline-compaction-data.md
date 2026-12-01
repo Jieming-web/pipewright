@@ -63,3 +63,22 @@
 - `PYTHONDONTWRITEBYTECODE=1 eval/.venv/bin/python -m pytest eval/tests/test_offline_compaction_premises.py eval/tests/test_offline_compaction_fetch.py -q -p no:cacheprovider` → 14 passed（解释器用主目录的 `eval/.venv`）。
 - 真实数据重跑 6 个脚本：131k 组全部数字与第一步一致；`overhead_error`、`diagnose_anomalies`、`mercor_index_stats` 输出与返修前逐字相同；`check_premises` 用缺省 id 清单复现 499/499、500/500。
 - 未运行：全量 `pytest eval/tests`（worktree 里没有自己的 venv，主目录 venv 的 `forgepilot_eval` 指向主目录代码，在 worktree 里跑全量会测到主目录的代码，结果不说明本分支）。
+
+### 作者确认（2026-11-30 追加）
+
+上表偏差 3–7 作者全部确认，原话："7 处偏差全部确认：③ Verified id 清单进仓库作为默认值——同意 ④ check_premises 只统计两个不压缩组——同意 ⑤ length_check 改成可导入函数并修掉 user 消息选错——同意 ⑥ 残差统一口径、键名不变——同意，但请在实现说明里补一张对照……⑦ mercor_traj_check 加 residual_n、hidden 统计剔除失败调用——同意"。
+
+**偏差 6 的旧值 → 新值对照**（数字取自三次运行的输出：迁移前 scratchpad 的 `premises.json`、提交 5f52307 的重跑、返修后的重跑；`overhead_error.py` 只算 131k 组且口径未变）：
+
+| 组 | 字段 | 旧值：`check_premises.py`（迁移前与 5f52307 相同） | `overhead_error.py`（不变） | 新值：`check_premises.py`（返修后） |
+|---|---|---|---|---|
+| 131k | 极短工具步数 `tiny_tool_steps` | 5,418 | 5,405 | 5,405 |
+| 131k | `tiny_inc_minus_completion_median` | 33 | p50 = 33 | 33 |
+| 131k | `…_wo_reasoning_median` / p10–p90 | 66 / [46, 214] | — | 66 / [46, 214] |
+| 65k | `tiny_tool_steps` | 4,858 | — | 4,831 |
+| 65k | `tiny_inc_minus_completion_median` | 33 | — | 33 |
+| 65k | `…_wo_reasoning_median` / p10–p90 | 66 / [46, 202] | — | 67 / [47, 203] |
+
+旧口径多出的 13 步（131k）与 27 步（65k）是两次请求之间不止一条消息的步（如 (tool, 格式错误 user) 或多条 tool）。
+
+**引用旧值的地方**：`grep -rn -E "5,?418|4,?858"` 查主目录 `docs/`、本 worktree `docs/` 与 `eval/cards/`，只有本文件上表偏差 6 一处（说明改动用）。记录文件 `external-trajectories-premises.md` 第 2 条与计划 Task 2 Step 3 引用的是 `overhead_error.py` 的 n=5,405，与新值一致，无需更正。
