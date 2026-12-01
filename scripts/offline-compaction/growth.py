@@ -24,6 +24,7 @@ CACHE = Path(__file__).resolve().parents[2] / "eval/.cache/external"
 OA_DIR = CACHE / "open-athena__swebench-context-compaction-ablation-2026-10-22/traces/qwen36"
 MERCOR_DIR = CACHE / "mercor__ApexAgentsRecipe-TBench2_1-EvalTraces/Qwen3p6-35B_untrained_traces"
 DEFAULTS = [OA_DIR / "131k-16k-no-summary.jsonl", OA_DIR / "65k-16k-no-summary.jsonl", MERCOR_DIR]
+PARSE_ERROR = "Previous response had parsing errors"
 
 
 def _q(xs, p):
@@ -85,8 +86,10 @@ def mercor_series(traj) -> list:
     for k, (i, c) in enumerate(zip(ai, log)):
         ok = c["prompt_tokens"] != 0
         nxt = ai[k + 1] if k + 1 < len(ai) else len(tm)
-        # 失败调用后面的 tool 消息是框架的解析报错（"Previous response had parsing errors"），不是命令输出
-        tools = [m for m in tm[i + 1:nxt] if m.get("role") == "tool"] if ok else []
+        # 失败调用后面、以及回复解析失败时的 tool 消息是框架的解析报错，命令没执行，不是工具输出；
+        # "Previous response had warnings" 后面仍是真实终端输出，保留
+        tools = [m for m in tm[i + 1:nxt] if m.get("role") == "tool"
+                 and not (m.get("content") or "").startswith(PARSE_ERROR)] if ok else []
         out.append({
             "prompt": c["prompt_tokens"] if ok else None, "prompt_no_reasoning": None,
             "completion": c["completion_tokens"] if ok else None,

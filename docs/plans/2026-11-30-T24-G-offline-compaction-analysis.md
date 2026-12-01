@@ -33,9 +33,10 @@
 
 **Files:** Create `scripts/offline-compaction/growth.py`、`eval/tests/test_offline_compaction_growth.py`。
 **Interfaces:** `step_series(traj_messages) -> list[dict]`（每次请求：`prompt`、`prompt_no_reasoning`、`completion`、`reasoning`、`tool_tokens`、`tool_chars_shown`、`tool_chars_raw`）；`summarize(series_list) -> dict`（最终上下文 p50/p95/max 两套口径、步数分布、单次工具输出 token 与字符 p50/p95/p99/max，shown 与 raw 分开）。
-- [ ] Step 1：合成样本测试（扣思考与 `length_check` 一致；截断输出 shown=1 万字符、raw=原长；失败调用与负增量步不计入工具 token）→ RED。
-- [ ] Step 2：实现 → GREEN；真实数据：open-athena 两组、mercor 267 条。
-- [ ] Step 3：报告草稿一节（数字 + 样本量 + 影响因素）；提交 `feat(step24): 上下文增长与工具输出长度分析`。
+- [x] Step 1：合成样本测试（扣思考与 `length_check` 一致；截断输出 shown=1 万字符、raw=原长；失败调用与负增量步不计入工具 token）→ RED。
+- [x] Step 2：实现 → GREEN；真实数据：open-athena 两组、mercor 267 条。
+- [x] Step 3：报告草稿一节（数字 + 样本量 + 影响因素）；提交 `feat(step24): 上下文增长与工具输出长度分析`。
+  - 完成（2026-12-01，作者确认偏差 1–5）：`eval/.venv/bin/python -m pytest eval/tests -q -p no:cacheprovider -k offline_compaction` → 26 passed。
 
 ### Task 4：token 去向与阶段（第 3 项）
 
@@ -57,7 +58,8 @@
 
 ### Task 7：折叠丢信息检查（第 6 项）——可重复运行的离线 eval
 
-**Files:** Create `scripts/offline-compaction/fold_loss_eval.py`、`eval/tests/test_offline_compaction_fold_loss.py`、`eval/tests/fixtures/offline-compaction/fold_cases.jsonl`。
+**Files:** Create `scripts/offline-compaction/fold_loss_eval.py`、`eval/tests/test_offline_compaction_fold_loss.py`、`eval/tests/fixtures/offline-compaction/fold_cases.jsonl`、冻结小样本 `scripts/offline-compaction/frozen/fold-loss-sample-v1.jsonl`（2026-12-01 作者："同意冻结小样本"）。
+**冻结小样本**：用固定种子从两份数据各抽一小批轨迹（规模在实现时按文件可提交定，写进实现说明），统一成每步一行（来源、轨迹 id、步号、命令、工具输出可见文本、tool_tokens、Task 4 的 `classify`/`phase` 结果）；`evaluate` 只读这个文件，输出 JSON 带该文件 sha256，比较两次结果时 sha256 不同就拒绝比较；抽取规则变了就发 v2，不改 v1。仓库公开：提交前先核对 open-athena 与 mercor 的许可证是否允许再分发摘录，不允许就只提交抽样清单（轨迹 id + 步号）与 sha256，由脚本从缓存重建。
 **Interfaces:** `fold(steps, boundary_rule) -> list[segment]`（Spine：在 Task 4 的阶段边界折叠）；`references_after(segment, later_steps) -> list[ref]`（报错字符串、路径、行号；Review Focus 3）；`evaluate(dataset, boundary_rule) -> dict`（引用率、典型例子）。CLI 接受折叠策略名，输出可与上次结果对比的 JSON。
 - [ ] Step 1：fold_cases 固定用例（被折叠段的路径在后面被引用 / 未被引用 / 通用词不算）→ RED；Step 2：实现、真实数据；Step 3：报告一节 + 说明以后改折叠策略时怎样当回归跑；提交。
 

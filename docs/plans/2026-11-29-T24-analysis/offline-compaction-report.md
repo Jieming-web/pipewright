@@ -12,7 +12,7 @@ python3 -I scripts/offline-compaction/growth.py > growth.json   # 缺省：open-
 
 - 一次模型请求算一步。open-athena 剔除多 attempt 行（131k 组 1 行、65k 组 3 行），剩 498 / 497 条轨迹。
 - **含思考** = 请求的 `prompt_tokens`；**不含思考** = 扣掉其中仍保留的思考 token，规则与 `length_check.lengths()` 相同（只保留最后一条 user 之后的思考，第一步第 7 条）。两组的最终值与 `length_check.lengths()` 逐条相等（498/498、497/497，最终 prompt、去思考值、步数三项都相等）。
-- **mercor 只有"按实际发送"一套**：它的 `prompt_tokens` 里思考基本未回传（第一步记录末尾的更正：相邻成功调用 n=11,075 上，增量 − completion − 工具输出 p10/p50/p90 = −932 / −76 / 67），口径上接近 open-athena 的"不含思考"，所以下表把它放在"不含思考"那一列，而不是"含思考"。它不是严格的不含思考：残差 p90 有 67、"减可见输出"的残差 p90 有 330，可能部分保留，未查明。
+- **mercor 只有"按实际发送"一套**：它的 `prompt_tokens` 里思考基本未回传（第一步记录末尾的更正：相邻成功调用 n=11,006 上，增量 − completion − 工具输出 p10/p50/p90 = −913 / −75 / 68），口径上接近 open-athena 的"不含思考"，所以下表把它放在"不含思考"那一列，而不是"含思考"。它不是严格的不含思考：残差 p90 有 68、"减可见输出"的残差 p90 有 331，可能部分保留，未查明。
 - 工具输出 token：open-athena = 下次 prompt − 本次 prompt − 本次 completion，包含每条约 33 token 的消息包装（第一步第 2 条）。其后有格式错误 user 消息的步、负增量步都不计（131k 组 145 步、65k 组 266 步），**每条轨迹的最后一步也不计**（后面没有下一次请求，见 1.2 的影响说明）。mercor 直接取 `call_log.tool_call_output_tokens`，只在其后存有 tool 消息时计。
 - 工具输出字符：**shown** = 模型看到的输出正文（截断时为 `output_head` + `output_tail`，不含 JSON 包装；`output` 为空时取 `exception_info`，如 30 秒超时的报错，两组各 94 条）；**raw** = `extra.raw_output` 原长（超时时为空串，计 0，不含 `exception_info`，所以这几条 shown > raw）。`output` 非空又带 `exception_info` 的（131k 组 18 条、65k 组 9 条）只计 `output`，报错文本没算进去。mercor 没有原文，只有 shown。
 - 被截断：按截断标记计（内容同时含 `"elided_chars"` 与 `Output too long.`），不按 raw > shown 计——65k 组 django__django-13837 第 70 步（0 起算第 69 步）shown 3,335、raw 3,343，没有标记，不是截断。
@@ -39,11 +39,11 @@ python3 -I scripts/offline-compaction/growth.py > growth.json   # 缺省：open-
 |---|---|---|---|---|---|---|
 | open-athena 131k | 35,355 步 | 206 / 1,455 / 3,078 / 10,736 | 35,500 步 | 479 / 4,427 / 10,000 / 10,000 | 478 / 4,424 / 13,750 / 553,406,482 | 557 步（1.6%） |
 | open-athena 65k | 32,909 步 | 207 / 1,446 / 3,101 / 10,519 | 33,175 步 | 494 / 4,523 / 10,000 / 10,000 | 494 / 4,523 / 14,717 / 333,594 | 564 步（1.7%） |
-| mercor | 11,117 步 | 349 / 2,008 / 3,379 / 9,569 | 11,117 步 | 1,082 / 5,640 / 8,065 / 8,065 | 无原文 | 无标记 |
+| mercor | 11,048 步 | 352 / 2,020 / 3,383 / 9,569 | 11,048 步 | 1,095 / 5,662 / 8,065 / 8,065 | 无原文 | 无标记 |
 
 - 被截断 557 / 564 与第一步第 5 条的 569 / 577 不同：第一步按消息数、含多 attempt 行；这里剔除了多 attempt 行（其中分别有 12 / 13 条截断消息），单 attempt 行里每步至多一条截断消息，按步计与按消息计相同。
 - **最后一步不计 token，p99/max 偏低**：每条轨迹最后一步、以及格式错误后的步不进 token 统计，而把窗口顶破的正是最后那次工具输出。65k 组 88 条 `ContextLimit` 轨迹的最后一步都有工具输出（字符计入了，token 没计）；mercor 263 条轨迹的最后一次调用只有 35 次存有 tool 消息（计入），另有 223 次成功的最后调用在 `call_log` 里有 `tool_call_output_tokens`（最大 3,495）但没有存消息，未计。所以 token 的 p99/max 略低估。
-- **两份数据的 token 与字符口径不一致**：open-athena 的 token 含每条约 33 token 的消息包装，而 shown 字符不含 JSON 包装；mercor 的 token 取自 `call_log`（推断不含消息包装，未核实），shown 字符却含 Terminus 的提示前缀（"New Terminal Output:" 7,742 条、"Current Terminal Screen" 2,153 条、"Current terminal state" 269 条）。所以 p95 1,455 与 2,008 的对比混了两种口径，只能看量级。另：mercor 成功调用之后还有 953 条 tool 消息是框架的解析报错（"Previous response had parsing errors"），目前也算作工具输出，未剔除，影响未评估。
+- **两份数据的 token 与字符口径不一致**：open-athena 的 token 含每条约 33 token 的消息包装，而 shown 字符不含 JSON 包装；mercor 的 token 取自 `call_log`（推断不含消息包装，未核实），shown 字符却含 Terminus 的提示前缀（"New Terminal Output:" 7,742 条、"Current Terminal Screen" 2,153 条、"Current terminal state" 269 条）。所以 p95 1,455 与 2,020 的对比混了两种口径，只能看量级。另：mercor 成功调用之后有 69 步的 tool 消息只是框架的解析报错（以 "Previous response had parsing errors" 开头，命令没执行），已剔除（作者 2026-12-01 决定剔除，当时按"953 条解析报错"描述；实测 953 = 69 条解析报错 + 884 条 warnings）；以 "Previous response had warnings" 开头的 884 条后面都跟着真实终端输出，暂保留（待作者确认），约 188 字符（p50）的警告前缀计入 shown。剔除前后 token p95 2,008 → 2,020。
 
 **模型输出**（completion，含思考；括号内为其中思考）：
 
@@ -55,18 +55,18 @@ python3 -I scripts/offline-compaction/growth.py > growth.json   # 缺省：open-
 
 结论：
 
-1. 单次工具输出 p95 约 1,450 token（open-athena 两组）/ 2,008 token（mercor），p99 约 3,100 / 3,400 token，最大约 1.07 万 token（两份口径不同，见上）。受影响因素：open-athena 输出在 1 万字符处截首尾，p99 以上被截平（shown p99 = max = 10,000），raw 的 p99 是 13,750 / 14,717 字符、最大 5.5 亿字符，**不截断时尾部会大得多**；最后一步不计，尾部略低估；只有 bash，读文件、搜索、测试输出都混在一起（分类见 Task 4）；mercor 只看可见文本。
+1. 单次工具输出 p95 约 1,450 token（open-athena 两组）/ 2,020 token（mercor），p99 约 3,100 / 3,400 token，最大约 1.07 万 token（两份口径不同，见上）。受影响因素：open-athena 输出在 1 万字符处截首尾，p99 以上被截平（shown p99 = max = 10,000），raw 的 p99 是 13,750 / 14,717 字符、最大 5.5 亿字符，**不截断时尾部会大得多**；最后一步不计，尾部略低估；只有 bash，读文件、搜索、测试输出都混在一起（分类见 Task 4）；mercor 只看可见文本。
 2. mercor 的 shown p99 = max = 8,065 字符，恰为 8,065 的有 207 次、8,064 的 42 次、8,063 的 4 次，没有更长的——推断 Terminus 2 在约 8 千字符处有截断，但输出里没有截断标记，Terminus 源码未查，未核实（第一步第 13 条的 7,522 只是 2 条抽样）。
 3. 模型单次输出远小于工具输出：open-athena completion p95 约 830 token，思考 p95 约 300 token（两者是各自独立的边际分位数，不是"p95 那一步里有 300 是思考"）。不含思考口径下每步留在上下文里的模型输出更小。受影响因素：mini-swe-agent 每步只发一条命令，我们的 agent 可能一次多个工具调用。
 
 ### 1.3 mercor 的"含思考 / 不含思考"无法分开——已更正第一步第 12 条
 
-第一步第 12 条（2 条抽样）推断 mercor 的增量 ≈ 上一步 completion（含思考）+ 工具输出。全量相邻成功调用 n=11,075 上（`growth.py` 输出的 `residuals`）：
+第一步第 12 条（2 条抽样）推断 mercor 的增量 ≈ 上一步 completion（含思考）+ 工具输出。全量相邻成功调用 n=11,006 上（`growth.py` 输出的 `residuals`；剔除解析报错步后，原为 n=11,075、−932 / −76 / 67、38 / 88 / 330）：
 
-- 增量 − completion − 工具输出 p10/p50/p90 = −932 / −76 / 67：若思考全部回传，应是小的正常数（open-athena 约 33），这里中位数为负。
-- 增量 − 可见输出（`user_output_tokens` + `tool_call_input_tokens`）− 工具输出 p10/p50/p90 = 38 / 88 / 330。
+- 增量 − completion − 工具输出 p10/p50/p90 = −913 / −75 / 68：若思考全部回传，应是小的正常数（open-athena 约 33），这里中位数为负。
+- 增量 − 可见输出（`user_output_tokens` + `tool_call_input_tokens`）− 工具输出 p10/p50/p90 = 39 / 88 / 331。
 
-结论：mercor 的 `prompt_tokens` 里思考基本不整段回传（与百炼丢弃思考的情况更接近）；p90 的 330 可能是部分保留，或 `tool_call_output_tokens` 计数口径不同，未查明。因此 mercor 只报"按实际发送"一套，不做逐步扣除（`prompt_no_reasoning` 记 None，`peak_prompt_no_reasoning_over` 记 None 而不是 0 条）。这一更正已追加到第一步记录末尾的"更正（2026-11-30 追加）"（commit c014a6b），并由会话主 agent 独立复算一致；第一步第 12 条正文按只追加规则未改。
+结论：mercor 的 `prompt_tokens` 里思考基本不整段回传（与百炼丢弃思考的情况更接近）；p90 的 331 可能是部分保留，或 `tool_call_output_tokens` 计数口径不同，未查明。因此 mercor 只报"按实际发送"一套，不做逐步扣除（`prompt_no_reasoning` 记 None，`peak_prompt_no_reasoning_over` 记 None 而不是 0 条）。这一更正已追加到第一步记录末尾的"更正（2026-11-30 追加）"（commit c014a6b），并由会话主 agent 独立复算一致；第一步第 12 条正文按只追加规则未改。
 
 ### 1.4 受哪些因素影响（本节汇总）
 

@@ -99,6 +99,19 @@ def test_mercor_failed_calls_excluded():
     assert all(x["tool_chars_raw"] is None for x in s)
 
 
+def test_mercor_parse_error_after_ok_call_is_not_tool_output():
+    # 成功调用后，回复解析失败时框架只回一条解析报错（命令没执行）→ 不算工具输出；带 warnings 的仍含真实终端输出 → 算
+    log = [{"prompt_tokens": p, "completion_tokens": 20, "tool_call_output_tokens": 7} for p in (100, 130, 160)]
+    tm = [{"role": "assistant", "content": "a1"},
+          {"role": "tool", "content": "Previous response had parsing errors:\nERROR: No valid JSON found in response"},
+          {"role": "assistant", "content": "a2"},
+          {"role": "tool", "content": "Previous response had warnings:\nWARNINGS: - x\n\nNew Terminal Output:\nok"},
+          {"role": "assistant", "content": "a3"}]
+    s = gr.mercor_series({"trajectory": {"trajectory_messages": tm, "trajectory_output": {"usage_metrics": {"call_log": log}}}})
+    assert [x["tool_tokens"] for x in s] == [None, 7, None]
+    assert s[0]["tool_chars_shown"] is None and s[1]["tool_chars_shown"] == len(tm[3]["content"])
+
+
 def test_summarize():
     a = gr.step_series(OA_MSGS)
     b = gr.mercor_series(json.loads((FIX / "mercor_tiny.json").read_text()))

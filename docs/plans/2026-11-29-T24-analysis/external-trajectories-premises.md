@@ -51,3 +51,4 @@ python3 -I scripts/offline-compaction/mercor_traj_check.py <traj.json>...   # me
 
 - **第 12 条"增量 ≈ 上一步 completion（含思考）+ 工具输出"不成立。** 当时只看了 2 条抽样，且中位长度那条的残差已经是 −70。用全部 263 条有模型请求的 mercor 轨迹、11,075 对相邻成功调用重算：增量 − completion − 工具输出 p10/p50/p90 = −932/−76/67；增量 − 可见输出（`user_output_tokens` + `tool_call_input_tokens`）− 工具输出 = 38/88/330。即思考内容基本**不**整段回传（p90 的 330 可能是部分保留或计数口径差异，未查明）。因此 mercor 的上下文长度只有"按实际发送"一套口径，"不含思考"无需也无法逐步扣除。发现者：第二步 Task 3（`scripts/offline-compaction/growth.py` 的 `mercor_residuals`），已由会话主 agent 独立复算一致。
 - 第 12 条后半句"只能分析可见文本"仍成立（消息里不存思考原文）。
+- （2026-12-01 追加）上一条的残差把 69 步"回复解析失败、只有框架报错"的 tool 消息也算作工具输出；剔除后 n=11,006，p10/p50/p90 = −913/−75/68，"减可见输出" 39/88/331，结论不变。

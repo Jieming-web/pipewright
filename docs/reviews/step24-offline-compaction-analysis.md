@@ -28,3 +28,10 @@
 
 - `eval/.venv/bin/python -m pytest eval/tests -q -p no:cacheprovider -k offline_compaction` → 25 passed, 257 deselected（主会话复跑一致）。
 - 报告第 1 节数字与返修后 `growth.py` 输出逐项一致（子 agent 核对；主会话抽查 564 与 mercor 标注）。
+
+### 作者确认（2026-12-01 追加）
+
+- 偏差 1–5：作者 2026-12-01："五处偏差都确认，953 条剔除，推送后开始 Task 4"。上表"确认人"一栏读作作者（2026-12-01）。
+- 953 条：按作者"剔除"执行时实测发现，953 = 69 条以 "Previous response had parsing errors" 开头（回复解析失败，命令没执行）+ 884 条以 "Previous response had warnings" 开头（884 条全部后接真实终端输出）。上面"待作者决定"一条把两类都说成解析报错，是描述错误（发现者：会话主 agent）。按作者给的理由"不是工具真正返回的内容"，只剔除 69 条，884 条保留，**待作者确认**。另有 443 条解析报错在失败调用之后，原本就不计。
+- 剔除后 mercor：工具输出 n 11,117 → 11,048，token p50/p95/p99 349/2,008/3,379 → 352/2,020/3,383，shown p50/p95 1,082/5,640 → 1,095/5,662；残差 n 11,075 → 11,006，p10/p50/p90 −932/−76/67 → −913/−75/68，"减可见输出" 38/88/330 → 39/88/331。报告第 1 节已同步。新测试 `test_mercor_parse_error_after_ok_call_is_not_tool_output` 先 RED（`1 failed, 25 passed`）后 GREEN（`26 passed`）。
+- Task 7 加冻结小样本：作者 2026-12-01："同意冻结小样本，继续"。计划 Task 7 已改。
