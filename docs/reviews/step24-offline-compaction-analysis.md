@@ -35,3 +35,30 @@
 - 953 条：按作者"剔除"执行时实测发现，953 = 69 条以 "Previous response had parsing errors" 开头（回复解析失败，命令没执行）+ 884 条以 "Previous response had warnings" 开头（884 条全部后接真实终端输出）。上面"待作者决定"一条把两类都说成解析报错，是描述错误（发现者：会话主 agent）。按作者给的理由"不是工具真正返回的内容"，只剔除 69 条，884 条保留，**待作者确认**。另有 443 条解析报错在失败调用之后，原本就不计。
 - 剔除后 mercor：工具输出 n 11,117 → 11,048，token p50/p95/p99 349/2,008/3,379 → 352/2,020/3,383，shown p50/p95 1,082/5,640 → 1,095/5,662；残差 n 11,075 → 11,006，p10/p50/p90 −932/−76/67 → −913/−75/68，"减可见输出" 38/88/330 → 39/88/331。报告第 1 节已同步。新测试 `test_mercor_parse_error_after_ok_call_is_not_tool_output` 先 RED（`1 failed, 25 passed`）后 GREEN（`26 passed`）。
 - Task 7 加冻结小样本：作者 2026-12-01："同意冻结小样本，继续"。计划 Task 7 已改。
+
+## Task 4：token 去向与阶段（2026-12-01）
+
+提交：798a83a（实现）、aea989e（审查返修）。脚本 `scripts/offline-compaction/token_breakdown.py`，报告第 2 节。
+
+### 与计划的偏差（待作者确认）
+
+| 偏差 | 理由与证据 | 提议人 / 确认人 | 影响 |
+|---|---|---|---|
+| 1. 复合命令按最后一个实际执行的程序分类，跳过 `cd`/`export`/`source`/`echo`/`rm`/`mkdir`/`touch` 前缀与管道尾部过滤器（`head`/`tail`/`wc`/`sort`/`uniq`，`grep` 作过滤器时）；`\|\|` 右侧当兜底 | 计划 Review Focus 1 只说"按最后一个"，`pytest x \| tail` 按字面会分成 tail | 提议人：AI（主会话裁定 + 实现者细化）；确认人：待作者确认 | 抽查误分 open-athena 2/50（实现者）、1–3/40（审查） |
+| 2. 实现者自定细节：`cat f \| grep x` 算 search；`cp`/`mv` 算 edit；写进文件再运行的 `test_*.py` 算 run_other；一步多个调用按换行合并后取最后一条；`python -m django test` 算 run_test；`apt-cache`/`dpkg` 算 inspect_env；`find -exec sed -i` 算 edit | 规则未覆盖，按数据里常见用法定 | 提议人：AI；确认人：待作者确认 | 小 |
+| 3. mercor 只报类型、不报阶段；命令从终端回显的提示符行与 "> " 续行还原，160 字符整行接下一行 | 存下的 assistant 消息里没有按键；`command_history` 只有首行且不按步对齐；TB 不是修 bug 流程 | 提议人：AI；确认人：待作者确认 | 能分类的覆盖 73.6% tool token；抽查误分 7/25；未分类部分主要是等待/轮询，run_other 被低估 |
+| 4. `growth.load_oa` 加 `fn` 参数（缺省 `step_series`） | 复用多 attempt 剔除规则 | 提议人：AI；确认人：会话主 agent 看过 | 无 |
+
+### 待作者决定（Task 7 开工前）
+
+- **阶段边界不宜直接作折叠边界**：131k 组 498 条轨迹共 14,981 个阶段片段，片段长度 p50 = 1 步、每条轨迹切换 p50 = 26 次；"修改 → 定位 → 验证"出现 774 次（改完后查看改动被记为定位）。可选：只在"第一次真正改源码"等粗边界折叠，或在 Task 7 里合并、平滑短片段（不改 `phase()`）。
+- **"假编辑"**：写 `/tmp` 脚本、`test_*`/`repro*` 复现文件、`.bak` 也算 edit，把"复现 → 验证"分界提前。文件名启发式粗估：126/498 条、532 步、177,129 token；复现 7.8% → 约 9.0%，验证 29.2% → 约 28.0%。
+- 抽查脚本是否提交（目前在会话临时目录，2.4 节已注明只能按方法与种子重做）。
+
+### 审查与返修
+
+规格+质量审查一次（返修后通过：报告第 2 节数字全部复算一致；变异 11 种中 10 种被抓住，M11 反斜杠转义未被抓住，已补用例）。返修 aea989e：mercor 160 列换行接回（163 个有 token 的步分类改变）、`find -exec sed -i` 算 edit、转义用例、报告补"假编辑"与"未分类偏向"、两句推断标注。ponytail-review 一次：Ship，可选精简约 5 行，未采纳（见账本 deferred）。`find -exec sed -i` 在 131k 组的条数三处统计不一（审查 4、实现者 2 步、主会话正则 1 条），影响 ≤ 4 步，未追查。
+
+### 验证
+
+- `PYTHONDONTWRITEBYTECODE=1 eval/.venv/bin/python -m pytest eval/tests -q -p no:cacheprovider -k offline_compaction` → 78 passed, 257 deselected（主会话复跑）。
