@@ -73,3 +73,108 @@ python3 -I scripts/offline-compaction/growth.py > growth.json   # 缺省：open-
 - open-athena 只有 bash 一个工具，输出在 1 万字符处截断；mercor 是按键进终端，只有可见文本，没有思考原文。
 - 两份数据的窗口是 65k / 131k（mercor 最大 prompt 261,793），我们是 262,144：触顶比例不能直接搬过来。
 - 每题单次（open-athena）或 3 次（mercor）运行，不能代替 T24-S 噪声底。
+
+## 2. token 去向与阶段（第二步第 3 项，Task 4）
+
+```bash
+python3 -I scripts/offline-compaction/token_breakdown.py > breakdown.json   # 缺省同 growth.py：open-athena 131k、65k 两组 + mercor
+```
+
+口径（规则全文见脚本 docstring）：
+
+- 每步的 `tool_tokens` 直接取 `growth.step_series` / `mercor_series`，口径与第 1 节相同（含约 33 token 包装、最后一步与格式错误后的步不计）。所以 open-athena 两组各类型的有 token 步数之和 = 第 1 节的 35,355 / 32,909，合计 14,257,354 / 13,374,425 token。
+- **类型和阶段都是从 bash 命令文本推断的**，open-athena 只有 bash 一个工具。分类按"最后一个实际执行的程序"：跳过 `cd`/`export`/`echo` 等前缀和管道尾部的过滤器（`head`、`grep` 等）；`cat f | grep x` 算 search；`||` 右边当兜底，只在左边没有有效命令时才用；heredoc 写文件、`sed -i`、`git checkout`、`cp`/`mv`、python 正文里 `open(…, 'w')` 都算 edit；写完脚本接着运行（`cat > t.py <<EOF … EOF; python t.py`）按运行算。
+- 一步多个工具调用（open-athena 131k 组 2 步）或多条按键（mercor 常见）：按顺序用换行连成一条复合命令再分类，即取最后一条。
+- 阶段只看到当前步为止：当前是 edit → modify；第一次 edit 之前，run_test/run_other → reproduce，其余 → localize；之后，run_test/run_other → verify，其余 → localize。
+- 占比 = 该类 tool token ÷ 全部 tool token（含未分类步）。p50/p95 是该类中每步 tool token 的分位数，n 为有 token 的步数。
+
+### 2.1 open-athena：按类型
+
+| 类型 | 131k 步数（有 token） | 131k 占比 | 131k p50/p95 | 65k 步数（有 token） | 65k 占比 | 65k p50/p95 |
+|---|---|---|---|---|---|---|
+| read_file | 8,670（8,602） | 43.1% | 418 / 2,606 | 8,457（8,367） | 45.1% | 429 / 2,648 |
+| search | 8,302（8,295） | 15.7% | 107 / 974 | 7,775（7,750） | 15.7% | 107 / 956 |
+| run_test | 4,297（4,269） | 17.7% | 355 / 2,067 | 3,784（3,745） | 15.9% | 336 / 1,901 |
+| edit | 2,802（2,801） | 1.5% | 33 / 253 | 2,414（2,402） | 1.4% | 36 / 273 |
+| run_other | 10,064（9,534） | 19.3% | 189 / 835 | 9,454（8,949） | 19.4% | 190 / 838 |
+| inspect_env | 1,857（1,854） | 2.7% | 130 / 597 | 1,699（1,695） | 2.5% | 110 / 501 |
+| 合计 | 35,992 步，498 条轨迹 | 14,257,354 token | | 33,584 步，497 条轨迹（1 步无命令、84 token 未分类） | 13,374,425 token | |
+
+### 2.2 open-athena：按阶段
+
+| 阶段 | 131k 步数（有 token） | 131k 占比 | 131k p50/p95 | 65k 步数（有 token） | 65k 占比 | 65k p50/p95 |
+|---|---|---|---|---|---|---|
+| reproduce | 3,135（3,127） | 7.8% | 235 / 1,034 | 3,190（3,184） | 8.2% | 227 / 1,016 |
+| localize | 18,829（18,751） | 61.5% | 243 / 1,817 | 17,931（17,812） | 63.2% | 244 / 1,861 |
+| modify | 2,802（2,801） | 1.5% | 33 / 253 | 2,414（2,402） | 1.4% | 36 / 273 |
+| verify | 11,226（10,676） | 29.2% | 208 / 1,254 | 10,048（9,510） | 27.1% | 206 / 1,242 |
+
+modify 与 edit 行相同，这是规则决定的（当前命令是 edit 就是 modify）。
+
+结论（open-athena，两组一致）：
+
+1. 读文件是最大的去处：约 43–45% 的工具输出 token，单步 p95 约 2,600 token，是各类型里最高的。搜索步数和读文件差不多，但单步小（p50 107），只占约 16%。运行测试和其他运行合计约 35%。edit 的输出几乎不占（1.5%，p50 约 35 token）。
+2. 按阶段看，localize 占约 62%，verify 约 28%，reproduce 约 8%。localize 包含 edit 之后的读取与搜索（见 2.4），并不都是改代码之前的定位。
+
+### 2.3 mercor：只报类型
+
+**不报阶段**：Terminal-Bench 2.1 的任务大多是从零完成一个终端任务（装环境、写程序、处理数据），没有"复现 bug → 定位 → 修改 → 验证"的流程，套这个阶段规则没有意义。
+
+**命令来源与覆盖**：mercor 存下来的 assistant 消息只有 Analysis/Plan 文字，**没有按键**（与 brief 里"按键在 assistant 内容的 JSON 里"不符）；`trajectory_output.command_history` 只记每条命令的第一行，且不按步对齐。所以命令改从 tool 消息里取："New Terminal Output:" 之后带 shell 提示符的行，加上紧随其后以 "> " 开头的续行（heredoc 或多行引号，可以还原出 heredoc 正文）。取不到命令的步不分类：
+
+| mercor 步（11,788 次请求，267 个文件） | 步数 |
+|---|---|
+| 能分类 | 6,326 |
+| 失败调用（`prompt_tokens=0`） | 448 |
+| 成功调用但后面没有 tool 消息 | 292 |
+| tool 消息是 "Current Terminal Screen"（重画整屏，会把旧命令也带上，不取）等 | 2,289 |
+| "New Terminal Output" 但没有提示符行（命令还在运行，或者提示符已滚出） | 2,430 |
+
+能分类的步覆盖 6,218,237 个 tool token 中的 4,574,610 个（73.6%）。
+
+| 类型 | 步数 | 占全部 tool token | 占已分类 tool token | p50/p95 |
+|---|---|---|---|---|
+| read_file | 907 | 12.4% | 16.8% | 507 / 2,700 |
+| search | 504 | 5.0% | 6.8% | 361 / 1,931 |
+| run_test | 22 | 0.3% | 0.4% | 746 / 1,524 |
+| edit | 386 | 8.5% | 11.6% | 1,150 / 3,092 |
+| run_other | 4,061 | 44.8% | 61.0% | 428 / 2,287 |
+| inspect_env | 446 | 2.6% | 3.5% | 148 / 1,437 |
+| 未分类 | 5,462 | 26.4% | — | — |
+
+- **edit 步在 mercor 里不小**（p50 1,150 token，而 open-athena 只有 33）：Terminus 是把按键打进 tmux，heredoc 写文件时终端会把整段 `> …` 回显出来，所以写文件的内容又作为"工具输出"进了上下文一次。这是 Terminus 的交互方式造成的，我们的 edit 工具不会这样。
+- run_test 只有 22 步：TB 的判分测试不给 agent 看，agent 多用临时脚本或直接运行程序来自测，这些都算 run_other。
+- **mercor 的分类明显不如 open-athena 可靠**（2.4 抽查 7/25 错），主要因为一步里常有多条命令，"取最后一条"会丢掉前面的 edit 或 grep；python heredoc 只是读文件打印时也算 run_other。所以上表只能看大致比例；2,289 + 2,430 步取不到命令，未分类部分并不是随机缺失的（长输出、长时间运行的命令更容易没有提示符行）。
+
+### 2.4 抽查
+
+抽样脚本没有提交（在会话临时目录）。方法：`growth.load_oa` 读两组，把所有非空的步命令放进一个池子；mercor 把所有能取到命令的步放进一个池子；用 `random.Random(seed)` 依次 `sample`，先 131k、再 65k、再 mercor。由我逐条判断"按 docstring 里六类的定义，合理的人会不会归到别的类"。
+
+**分类**：
+
+| 抽样 | 规则版本 | open-athena 错 | mercor 错 |
+|---|---|---|---|
+| 种子 20261201：131k 15 + 65k 15 + mercor 15 = 45 条 | 修正前 | 2/30 | 3/15 |
+| 种子 20261202：各 10 条 = 30 条 | 修正后 | 0/20 | 4/10 |
+| 合计 | | 2/50（4%） | 7/25（28%） |
+
+- 第一次抽查后改了 3 处规则，每处都先补了测试，看到失败后再改：`python -m django test` 算 run_test（原来是 run_other）；`apt-cache`、`dpkg` 算 inspect_env；`||` 后面换行续写时保留兜底语义。修正后第一批 45 条里还剩 open-athena 1 条、mercor 2 条错。
+- 剩下的错误：多行 `python -c` 查 Python 版本算成 run_other（应为 inspect_env）；mercor 一步里先 vim 改文件再 `head` 查看，算成 read_file；`grep; grep; sed -n` 算成 read_file，丢了搜索；`git checkout; python 改文件; make` 算成 run_other，丢了 edit；python heredoc 只打印文件行或源码，算成 run_other（应为 read_file）；python -c 打印配置，介于 run_other 和 inspect_env 之间（算错）。
+
+**阶段**（131k 组，种子 20261201，抽 20 步）：20 步都符合规则本身；但按"这一步实际在做什么"判断，有 9 步不符：
+
+- 4 步是 edit 之后查看自己改的地方（`grep pk_pattern`、`sed -n` 看刚改的行等），规则记为 localize，实际是在检查改动。
+- 1 步在 edit 之前 `pip install` 是为了把复现跑起来，记为 localize。
+- 1 步在 edit 之前用 `python -c` 检查模块能否导入，记为 reproduce，实际是探查。
+- edit 之后 `rm` 清理临时文件、`echo COMPLETE_TASK…` 提交，都记为 verify（各 1 步）。
+- 1 步在 edit 之后读 `tests/runtests.py`，是为了弄清楚怎么跑测试，记为 localize。
+
+**"edit 之后的读取是不是大多在检查自己的改动"**：全量统计 edit 之后的 read_file/search 步，131k 组 8,291 步里有 39.1% 的命令提到了此前某个 edit 命令里出现过的文件名，15.5% 紧跟在 edit 之后；65k 组 7,730 步里分别是 34.6% 和 15.0%。按文件名匹配是粗略的：同名文件会多算；`cat > /tmp/fix.py <<EOF` 里用 python 改的目标文件没有算进来，会少算。结论：约三分之一，**不是大多数**，所以没有改规则。但 2.2 的 localize 里约有一部分（按上面估计为 edit 之后的 read/search 的 35–39%）其实是在检查改动。
+
+### 2.5 受哪些因素影响
+
+- **只有 bash**：open-athena 没有专门的读、改、搜工具，类型完全由命令文本推断；我们的 agent 有专门工具，类型是确定的，比例不能直接照搬，尤其是读文件的方式（`sed -n` 分段读、`cat` 整读）会不一样。
+- **类型和阶段都是推断的**：分类误差见 2.4（open-athena 约 4%，mercor 约 28%）；阶段规则在 20 步抽查里按语义有 9 步不符，主要是 edit 之后的检查算进了 localize。
+- **1 万字符截断**：open-athena 读大文件、跑测试的输出在 1 万字符处截断，read_file 和 run_test 的 p95 以上被压低；不截断时这两类的占比会更高。
+- **最后一步不计 token**（第 1 节口径）：每条轨迹最后一步的输出不进统计；131k 组 run_other 有 530 步没有 token，其中 492 步是 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 提交步；65k 组是 505 步，其中 409 步是提交步。
+- **mercor 只有可见文本**：命令是从终端回显里还原的，覆盖 73.6% 的 tool token；edit 步的 token 里包含 heredoc 的回显；token 口径与第 1 节相同，包括 69 步解析报错已剔除、884 条 warnings 前缀计入。

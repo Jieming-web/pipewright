@@ -143,8 +143,8 @@ def mercor_residuals(series_list) -> dict:
             "inc_minus_visible_minus_tool_p10_p50_p90": [_q(b, p) for p in (.1, .5, .9)] if b else None}
 
 
-def load_oa(path):
-    """单 attempt 行的每条轨迹的 step_series；多 attempt 行剔除（同 length_check）。"""
+def load_oa(path, fn=step_series):
+    """单 attempt 行的每条轨迹的 fn(messages)（缺省 step_series）；多 attempt 行剔除（同 length_check）。"""
     series, skipped = [], 0
     for line in open(path):
         if not line.strip():
@@ -153,7 +153,7 @@ def load_oa(path):
         if len(r["attempts"]) != 1:
             skipped += 1
             continue
-        series.append(step_series(r["attempts"][0]["trajectory"]["messages"]))
+        series.append(fn(r["attempts"][0]["trajectory"]["messages"]))
     return series, skipped
 
 
