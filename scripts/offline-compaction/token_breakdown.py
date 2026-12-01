@@ -15,11 +15,11 @@ classify(command) —— 按"最后一个实际执行的程序"分类：
    以及 echo/printf（不重定向到文件时）、rm mkdir touch sleep true false clear exit wait、for/done/fi 等语法词。
    || 右边视为兜底（通常没执行），只在左边全被跳过时才用。全被跳过时：cd/export 类 → inspect_env，其余 → run_other。
 4. 程序 → 类型（命令前的 VAR=x、sudo、time、nohup、env、timeout N、xargs 选项先剥掉；bash/sh -c '...' 递归分类）：
-   - edit：sed -i、perl -i、patch、cp、mv、git checkout/restore/stash/apply/am/reset/revert/cherry-pick、
+   - edit：sed -i、perl -i、find -exec 里是 edit 的（如 find … -exec sed -i … \\;）、patch、cp、mv、git checkout/restore/stash/apply/am/reset/revert/cherry-pick、
      cat/echo/printf 重定向写文件（含 cat > f <<EOF）、tee（作为管道源）；python 的 -c 字符串或本命令里任一 heredoc 正文
      含 open(…, 'w'/'a') 或 write_text( 时也算 edit（cat > /tmp/fix.py <<EOF … EOF; python /tmp/fix.py 这类）。
    - run_test：pytest、py.test、tox、nosetests、python -m pytest/unittest/nose、runtests.py / run_tests / run-tests 脚本、
-     manage.py test、make test/check、cargo/go/npm/yarn test。写到文件里再运行的 test_*.py 不算（算 run_other，是临时复现脚本）。
+     manage.py test、make test/check、cargo/go/npm/yarn test。按脚本名判断，所以 runtests.py --help 这类也算 run_test（已知小误差）。写到文件里再运行的 test_*.py 不算（算 run_other，是临时复现脚本）。
    - read_file：cat head tail less more nl wc diff cmp awk stat file xxd od strings、sed（无 -i）、git diff/show。
    - search：grep egrep fgrep rg ag ack find ls tree locate fd、git log/blame/grep/ls-files。
    - inspect_env：pip conda apt apt-get which whereis type uname env printenv whoami df free ps nproc、git status/branch/rev-parse/remote/config、
@@ -37,7 +37,8 @@ breakdown(series, commands) —— series 是 growth.step_series / mercor_series
 
 数据：open-athena 命令取 assistant.tool_calls[*].function.arguments 的 command；多 attempt 行剔除（growth.load_oa）。
 mercor 的 assistant 消息里只有 Analysis/Plan，没有按键；命令取 tool 消息"New Terminal Output:"之后带 shell 提示符的行
-（加上紧随其后以 "> " 开头的续行，即 heredoc/多行引号）。"Current Terminal Screen" 重画整屏、会重复旧命令，不取；
+（加上紧随其后以 "> " 开头的续行，即 heredoc/多行引号）；终端宽 160 列，带提示符的行或续行正好 160 字符时，
+下一行是自动换行折下来的，直接接在后面（可连续多行）。"Current Terminal Screen" 重画整屏、会重复旧命令，不取；
 命令还在运行时输入的按键不带提示符，也取不到。取不到命令的步记为未分类，单独计数。
 """
 import functools
@@ -210,6 +211,10 @@ def _program(text, bodies, source=True):
         return ("skip", "inspect_env" if prog in SKIP_ENV else "run_other")
     if re.match(r"^python[\d.]*$", prog):
         return _python(args, bodies)
+    if prog == "find" and "-exec" in args:
+        inner = args[args.index("-exec") + 1:]
+        if _program(shlex.join(inner[:inner.index(";")] if ";" in inner else inner), bodies) == "edit":
+            return "edit"
     if prog in TEST_RUNNERS or TEST_SCRIPT.search(ws[0]):
         return "run_test"
     if prog in ("bash", "sh") and args and TEST_SCRIPT.search(args[0]):
@@ -317,6 +322,7 @@ def oa_commands(msgs) -> list:
     return out
 
 
+WRAP = 160  # Terminus 的 tmux 宽度：带提示符的命令行或续行正好这么长时，下一行是被自动换行折下来的
 PROMPT = re.compile(r"^(?:\([^)\n]*\) )?[\w.-]+@[\w.-]+:[^\n#$]*[#$] (.+)$")
 
 
@@ -331,16 +337,19 @@ def mercor_commands(traj) -> list:
             s = m.get("content") or ""
             if m.get("role") != "tool" or s.startswith(growth.PARSE_ERROR) or "New Terminal Output:" not in s:
                 continue
-            cur = None
+            cur, wrapped = None, False
             for line in s.split("New Terminal Output:", 1)[1].split("\n"):
                 p = PROMPT.match(line)
-                if p:
+                if cur is not None and wrapped:
+                    cur[-1] += line  # 上一行正好 160 字符：终端自动换行，本行接在后面
+                elif p:
                     cur = [p.group(1)]
                     cs.append(cur)
                 elif cur is not None and (line == ">" or line.startswith("> ")):
                     cur.append(line[2:])
                 else:
                     cur = None
+                wrapped = cur is not None and len(line) == WRAP
         out.append(["\n".join(c) for c in cs])
     return out
 

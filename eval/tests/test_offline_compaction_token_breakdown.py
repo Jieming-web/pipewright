@@ -160,3 +160,29 @@ def test_mercor_commands_from_new_terminal_output():
 
 def test_newline_after_operator_keeps_operator():
     assert tb.classify("cat /testbed/a.py 2>/dev/null ||\nfind / -name a.py") == "read_file"
+
+
+def test_find_exec_sed_in_place_is_edit():
+    assert tb.classify(r"find /testbed -name '*.py' -exec sed -i 's/foo/bar/g' {} \;") == "edit"
+    assert tb.classify(r"find /testbed -name '*.py' -exec grep -l foo {} \;") == "search"
+
+
+def test_escaped_semicolon_does_not_split():
+    # 不处理反斜杠转义时，\; 会把 " -print" 切成单独一段（程序 "-print" → run_other）
+    assert tb.classify(r"find . -name x -exec grep y {} \; -print") == "search"
+
+
+def test_mercor_joins_lines_wrapped_at_160_columns():
+    prompt = "root@modal:/app# "
+    cmd = "for url in " + " ".join(f"https://example.com/file{i:03d}.tar.gz" for i in range(12)) + "; do wget -q $url; done"
+    first, second, third = cmd[:160 - len(prompt)], cmd[160 - len(prompt):160 - len(prompt) + 160], cmd[160 - len(prompt) + 160:]
+    assert len(prompt + first) == 160 and len(second) == 160 and 0 < len(third) < 160
+    heredoc = "> " + "x" * 158
+    t = {"trajectory": {"trajectory_messages": [
+        {"role": "assistant", "content": "a1"},
+        {"role": "tool", "content": "New Terminal Output:\n\n" + "\n".join([prompt + first, second, third, "done", prompt + "ls"])},
+        {"role": "assistant", "content": "a2"},
+        {"role": "tool", "content": "New Terminal Output:\n\n" + "\n".join([prompt + "cat > /app/a.py << 'EOF'", heredoc, "yy", "> EOF", "plain output"])},
+    ]}}
+    assert tb.mercor_commands(t) == [[cmd, "ls"], ["cat > /app/a.py << 'EOF'\n" + "x" * 158 + "yy\nEOF"]]
+    assert tb.classify(tb.mercor_commands(t)[0][0]) == "run_other"

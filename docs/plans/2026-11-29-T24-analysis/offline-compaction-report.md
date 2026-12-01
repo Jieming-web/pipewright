@@ -82,8 +82,8 @@ python3 -I scripts/offline-compaction/token_breakdown.py > breakdown.json   # �
 
 口径（规则全文见脚本 docstring）：
 
-- 每步的 `tool_tokens` 直接取 `growth.step_series` / `mercor_series`，口径与第 1 节相同（含约 33 token 包装、最后一步与格式错误后的步不计）。所以 open-athena 两组各类型的有 token 步数之和 = 第 1 节的 35,355 / 32,909，合计 14,257,354 / 13,374,425 token。
-- **类型和阶段都是从 bash 命令文本推断的**，open-athena 只有 bash 一个工具。分类按"最后一个实际执行的程序"：跳过 `cd`/`export`/`echo` 等前缀和管道尾部的过滤器（`head`、`grep` 等）；`cat f | grep x` 算 search；`||` 右边当兜底，只在左边没有有效命令时才用；heredoc 写文件、`sed -i`、`git checkout`、`cp`/`mv`、python 正文里 `open(…, 'w')` 都算 edit；写完脚本接着运行（`cat > t.py <<EOF … EOF; python t.py`）按运行算。
+- 每步的 `tool_tokens` 直接取 `growth.step_series` / `mercor_series`，口径与第 1 节相同（含约 33 token 包装、最后一步与格式错误后的步不计）。所以 open-athena 两组各类型的有 token 步数加上未分类的有 token 步数 = 第 1 节的有 token 步数：131k 组 35,355 + 0，65k 组 32,908 + 1 = 32,909；合计 14,257,354 / 13,374,425 token。
+- **类型和阶段都是从 bash 命令文本推断的**，open-athena 只有 bash 一个工具。分类按"最后一个实际执行的程序"：跳过 `cd`/`export`/`echo` 等前缀和管道尾部的过滤器（`head`、`grep` 等）；`cat f | grep x` 算 search；`||` 右边当兜底，只在左边没有有效命令时才用；heredoc 写文件、`sed -i`（包括 `find … -exec sed -i … \;`）、`git checkout`、`cp`/`mv`、python 正文里 `open(…, 'w')` 都算 edit；写完脚本接着运行（`cat > t.py <<EOF … EOF; python t.py`）按运行算。
 - 一步多个工具调用（open-athena 131k 组 2 步）或多条按键（mercor 常见）：按顺序用换行连成一条复合命令再分类，即取最后一条。
 - 阶段只看到当前步为止：当前是 edit → modify；第一次 edit 之前，run_test/run_other → reproduce，其余 → localize；之后，run_test/run_other → verify，其余 → localize。
 - 占比 = 该类 tool token ÷ 全部 tool token（含未分类步）。p50/p95 是该类中每步 tool token 的分位数，n 为有 token 的步数。
@@ -93,9 +93,9 @@ python3 -I scripts/offline-compaction/token_breakdown.py > breakdown.json   # �
 | 类型 | 131k 步数（有 token） | 131k 占比 | 131k p50/p95 | 65k 步数（有 token） | 65k 占比 | 65k p50/p95 |
 |---|---|---|---|---|---|---|
 | read_file | 8,670（8,602） | 43.1% | 418 / 2,606 | 8,457（8,367） | 45.1% | 429 / 2,648 |
-| search | 8,302（8,295） | 15.7% | 107 / 974 | 7,775（7,750） | 15.7% | 107 / 956 |
+| search | 8,300（8,293） | 15.7% | 107 / 974 | 7,771（7,746） | 15.7% | 107 / 956 |
 | run_test | 4,297（4,269） | 17.7% | 355 / 2,067 | 3,784（3,745） | 15.9% | 336 / 1,901 |
-| edit | 2,802（2,801） | 1.5% | 33 / 253 | 2,414（2,402） | 1.4% | 36 / 273 |
+| edit | 2,804（2,803） | 1.5% | 33 / 253 | 2,418（2,406） | 1.4% | 36 / 273 |
 | run_other | 10,064（9,534） | 19.3% | 189 / 835 | 9,454（8,949） | 19.4% | 190 / 838 |
 | inspect_env | 1,857（1,854） | 2.7% | 130 / 597 | 1,699（1,695） | 2.5% | 110 / 501 |
 | 合计 | 35,992 步，498 条轨迹 | 14,257,354 token | | 33,584 步，497 条轨迹（1 步无命令、84 token 未分类） | 13,374,425 token | |
@@ -105,50 +105,54 @@ python3 -I scripts/offline-compaction/token_breakdown.py > breakdown.json   # �
 | 阶段 | 131k 步数（有 token） | 131k 占比 | 131k p50/p95 | 65k 步数（有 token） | 65k 占比 | 65k p50/p95 |
 |---|---|---|---|---|---|---|
 | reproduce | 3,135（3,127） | 7.8% | 235 / 1,034 | 3,190（3,184） | 8.2% | 227 / 1,016 |
-| localize | 18,829（18,751） | 61.5% | 243 / 1,817 | 17,931（17,812） | 63.2% | 244 / 1,861 |
-| modify | 2,802（2,801） | 1.5% | 33 / 253 | 2,414（2,402） | 1.4% | 36 / 273 |
+| localize | 18,827（18,749） | 61.5% | 243 / 1,817 | 17,927（17,808） | 63.2% | 244 / 1,861 |
+| modify | 2,804（2,803） | 1.5% | 33 / 253 | 2,418（2,406） | 1.4% | 36 / 273 |
 | verify | 11,226（10,676） | 29.2% | 208 / 1,254 | 10,048（9,510） | 27.1% | 206 / 1,242 |
 
 modify 与 edit 行相同，这是规则决定的（当前命令是 edit 就是 modify）。
 
+**假编辑会把"复现 → 验证"的分界提前**：在 `/tmp` 下写脚本、写 `test_*`/`repro*` 复现文件、做 `.bak` 备份，按规则都算 edit，但都不是在改源码。阶段规则以"第一次 edit"为分界，这些假编辑会让后面的运行提早被记成 verify。审查用文件名做了启发式粗估（131k 组）：498 条轨迹里有 126 条的第一次 edit 不是改源码，涉及 532 步、177,129 token；如果改按第一次真正改源码来分界，reproduce 约从 7.8% 升到 9.0%，verify 约从 29.2% 降到 28.0%。这只是启发式估计；"假编辑"的判定与阶段规则要不要改，待作者定。
+
 结论（open-athena，两组一致）：
 
 1. 读文件是最大的去处：约 43–45% 的工具输出 token，单步 p95 约 2,600 token，是各类型里最高的。搜索步数和读文件差不多，但单步小（p50 107），只占约 16%。运行测试和其他运行合计约 35%。edit 的输出几乎不占（1.5%，p50 约 35 token）。
-2. 按阶段看，localize 占约 62%，verify 约 28%，reproduce 约 8%。localize 包含 edit 之后的读取与搜索（见 2.4），并不都是改代码之前的定位。
+2. 按阶段看，localize 占约 62%，verify 约 28%，reproduce 约 8%。localize 包含 edit 之后的读取与搜索（见 2.4），并不都是改代码之前的定位；reproduce 和 verify 之间的分界被假编辑提前了（见上，约 1 个百分点）。
 
 ### 2.3 mercor：只报类型
 
 **不报阶段**：Terminal-Bench 2.1 的任务大多是从零完成一个终端任务（装环境、写程序、处理数据），没有"复现 bug → 定位 → 修改 → 验证"的流程，套这个阶段规则没有意义。
 
-**命令来源与覆盖**：mercor 存下来的 assistant 消息只有 Analysis/Plan 文字，**没有按键**（与 brief 里"按键在 assistant 内容的 JSON 里"不符）；`trajectory_output.command_history` 只记每条命令的第一行，且不按步对齐。所以命令改从 tool 消息里取："New Terminal Output:" 之后带 shell 提示符的行，加上紧随其后以 "> " 开头的续行（heredoc 或多行引号，可以还原出 heredoc 正文）。取不到命令的步不分类：
+**命令来源与覆盖**：mercor 存下来的 assistant 消息只有 Analysis/Plan 文字，**没有按键**（与 brief 里"按键在 assistant 内容的 JSON 里"不符）；`trajectory_output.command_history` 只记每条命令的第一行，且不按步对齐。所以命令改从 tool 消息里取："New Terminal Output:" 之后带 shell 提示符的行，加上紧随其后以 "> " 开头的续行（heredoc 或多行引号，可以还原出 heredoc 正文）。终端宽 160 列，一行正好 160 字符时，下一行是自动换行折下来的，要接回去（可连续多行）；修复前没有接，带提示符的命令行里正好 160 字符的有 904 行，修复后有 163 个有 token 的步分类变了。取不到命令的步不分类：
 
 | mercor 步（11,788 次请求，267 个文件） | 步数 |
 |---|---|
-| 能分类 | 6,326 |
+| 能分类 | 6,329 |
 | 失败调用（`prompt_tokens=0`） | 448 |
 | 成功调用但后面没有 tool 消息 | 292 |
 | tool 消息是 "Current Terminal Screen"（重画整屏，会把旧命令也带上，不取）等 | 2,289 |
 | "New Terminal Output" 但没有提示符行（命令还在运行，或者提示符已滚出） | 2,430 |
+| 取到命令但分不了类 | 0（修复 160 列换行前有 3 步，是被截断的 `for url in …`） |
 
-能分类的步覆盖 6,218,237 个 tool token 中的 4,574,610 个（73.6%）。
+能分类的步覆盖 6,218,237 个 tool token 中的 4,575,350 个（73.6%）。
 
 | 类型 | 步数 | 占全部 tool token | 占已分类 tool token | p50/p95 |
 |---|---|---|---|---|
-| read_file | 907 | 12.4% | 16.8% | 507 / 2,700 |
-| search | 504 | 5.0% | 6.8% | 361 / 1,931 |
+| read_file | 949 | 12.6% | 17.2% | 494 / 2,655 |
+| search | 536 | 5.1% | 7.0% | 348 / 1,931 |
 | run_test | 22 | 0.3% | 0.4% | 746 / 1,524 |
-| edit | 386 | 8.5% | 11.6% | 1,150 / 3,092 |
-| run_other | 4,061 | 44.8% | 61.0% | 428 / 2,287 |
-| inspect_env | 446 | 2.6% | 3.5% | 148 / 1,437 |
-| 未分类 | 5,462 | 26.4% | — | — |
+| edit | 331 | 7.4% | 10.0% | 1,166 / 3,094 |
+| run_other | 4,040 | 45.5% | 61.9% | 444 / 2,320 |
+| inspect_env | 451 | 2.6% | 3.5% | 148 / 1,437 |
+| 未分类 | 5,459 | 26.4% | — | — |
 
-- **edit 步在 mercor 里不小**（p50 1,150 token，而 open-athena 只有 33）：Terminus 是把按键打进 tmux，heredoc 写文件时终端会把整段 `> …` 回显出来，所以写文件的内容又作为"工具输出"进了上下文一次。这是 Terminus 的交互方式造成的，我们的 edit 工具不会这样。
-- run_test 只有 22 步：TB 的判分测试不给 agent 看，agent 多用临时脚本或直接运行程序来自测，这些都算 run_other。
-- **mercor 的分类明显不如 open-athena 可靠**（2.4 抽查 7/25 错），主要因为一步里常有多条命令，"取最后一条"会丢掉前面的 edit 或 grep；python heredoc 只是读文件打印时也算 run_other。所以上表只能看大致比例；2,289 + 2,430 步取不到命令，未分类部分并不是随机缺失的（长输出、长时间运行的命令更容易没有提示符行）。
+- **edit 步在 mercor 里不小**（p50 1,166 token，而 open-athena 只有 33）。（推断，未核实）Terminus 是把按键打进 tmux，heredoc 写文件时终端会把整段 `> …` 回显出来，所以编辑步的 token 主要来自这段回显，写进文件的内容又作为"工具输出"进了上下文一次。如果是这样，这是 Terminus 的交互方式造成的，我们的 edit 工具不会这样。
+- run_test 只有 22 步。（推断，未核实）TB 的判分测试不给 agent 看，agent 多用临时脚本或直接运行程序来自测，这些都算 run_other。
+- **mercor 的分类明显不如 open-athena 可靠**（2.4 抽查 7/25 错），主要因为一步里常有多条命令，"取最后一条"会丢掉前面的 edit 或 grep；python heredoc 只是读文件打印时也算 run_other。所以上表只能看大致比例。
+- **未分类部分主要是在等待或轮询正在运行的程序**，不是随机缺失：未分类的有 token 步（n=4,719）每步 tool token p50/p90 = 189 / 844，已分类的（n=6,329）是 432 / 1,790，未分类的输出反而更短；未分类步之前最近一个能分类的步，72.9%（3,439/4,719）是 run_other；这些步的 assistant 文字里多次出现 wait、ctrl、running、install、build。所以"占全部 tool token"那一栏里 run_other 被低估，"占已分类"那一栏里 read_file/search/edit 被高估。
 
 ### 2.4 抽查
 
-抽样脚本没有提交（在会话临时目录）。方法：`growth.load_oa` 读两组，把所有非空的步命令放进一个池子；mercor 把所有能取到命令的步放进一个池子；用 `random.Random(seed)` 依次 `sample`，先 131k、再 65k、再 mercor。由我逐条判断"按 docstring 里六类的定义，合理的人会不会归到别的类"。
+**抽查脚本暂未提交**（在会话临时目录，是否提交待作者定），目前只能按下面的方法和种子重做。方法：`growth.load_oa` 读两组，把所有非空的步命令放进一个池子；mercor 把所有能取到命令的步放进一个池子；用 `random.Random(seed)` 依次 `sample`，先 131k、再 65k、再 mercor。由我逐条判断"按 docstring 里六类的定义，合理的人会不会归到别的类"。
 
 **分类**：
 
@@ -177,4 +181,7 @@ modify 与 edit 行相同，这是规则决定的（当前命令是 edit 就是 
 - **类型和阶段都是推断的**：分类误差见 2.4（open-athena 约 4%，mercor 约 28%）；阶段规则在 20 步抽查里按语义有 9 步不符，主要是 edit 之后的检查算进了 localize。
 - **1 万字符截断**：open-athena 读大文件、跑测试的输出在 1 万字符处截断，read_file 和 run_test 的 p95 以上被压低；不截断时这两类的占比会更高。
 - **最后一步不计 token**（第 1 节口径）：每条轨迹最后一步的输出不进统计；131k 组 run_other 有 530 步没有 token，其中 492 步是 `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT` 提交步；65k 组是 505 步，其中 409 步是提交步。
-- **mercor 只有可见文本**：命令是从终端回显里还原的，覆盖 73.6% 的 tool token；edit 步的 token 里包含 heredoc 的回显；token 口径与第 1 节相同，包括 69 步解析报错已剔除、884 条 warnings 前缀计入。
+- **假编辑**：`/tmp` 下的脚本、`test_*`/`repro*` 复现文件、`.bak` 备份也算 edit，把"复现 → 验证"的分界提前；审查用启发式粗估 reproduce 被低估约 1.2 个百分点、verify 被高估约 1.2 个百分点（131k 组，见 2.2），规则是否修改待作者定。
+- **mercor 未分类部分偏向等待和轮询**（见 2.3）："占全部"里 run_other 偏低，"占已分类"里 read_file/search/edit 偏高。
+- **终端 160 列换行截断命令**（mercor）：已经把正好 160 字符的行和下一行接上；剩下的局限是，如果命令被自动换行的那一行恰好不是 160 字符（例如终端宽度不同，或者行里有宽字符、制表符），仍然接不上；被换行折下来的部分如果滚出了屏幕，也取不到。
+- **mercor 只有可见文本**：命令是从终端回显里还原的，覆盖 73.6% 的 tool token；edit 步的 token 里推断包含 heredoc 的回显；token 口径与第 1 节相同，包括 69 步解析报错已剔除、884 条 warnings 前缀计入。
