@@ -82,3 +82,10 @@
 旧口径多出的 13 步（131k）与 27 步（65k）是两次请求之间不止一条消息的步（如 (tool, 格式错误 user) 或多条 tool）。
 
 **引用旧值的地方**：`grep -rn -E "5,?418|4,?858"` 查主目录 `docs/`、本 worktree `docs/` 与 `eval/cards/`，只有本文件上表偏差 6 一处（说明改动用）。记录文件 `external-trajectories-premises.md` 第 2 条与计划 Task 2 Step 3 引用的是 `overhead_error.py` 的 n=5,405，与新值一致，无需更正。
+
+### 更正与 worktree 全量验证（2026-11-30 追加）
+
+- **更正**：上文 Task 2"验证"一节说"主目录 venv 的 `forgepilot_eval` 指向主目录代码，在 worktree 里跑全量会测到主目录的代码"——不对。主目录 venv 并没有安装 `forgepilot_eval`（`import forgepilot_eval` 报 `ModuleNotFoundError`），测试靠 `eval/pyproject.toml` 的 `[tool.pytest.ini_options] pythonpath = ["."]` 按 rootdir 导入，所以在哪个工作树里跑 pytest 就测哪里的代码。
+- **worktree 独立环境**（作者要求，2026-11-30："在 worktree 里建一个独立的 venv……跑一次全量 pytest eval/tests"；第一次结果不符后作者选："选 1，下载缓存用逐文件软链接，跑完全量再开始第二步"）：`/usr/local/bin/python3.13 -m venv eval/.venv && eval/.venv/bin/pip install -r eval/requirements.txt`（与 requirements.txt 头部写的安装方式相同；项目本身不做 editable 安装，pyproject 无 build-system，故未做）；`pnpm install --frozen-lockfile`；`eval/.cache/downloads/` 下 3 个运行包依赖逐文件软链接到主目录缓存（构建脚本对已存在文件仍校验 sha256）。
+- **第一次全量**（未装 Node 依赖时）：221 passed、7 failed、31 errors、12 xfailed——31 个 errors 是 `build-eval-bundle.sh` 第 81 行 `pnpm -r build` 失败，7 个 failed 是 `test_engine_client.py` 找不到 `packages/engine-client/dist/stdio-bridge.js`；均为环境缺失。
+- **第二次全量**（补齐后）：`eval/.venv/bin/python -m pytest eval/tests -q -p no:cacheprovider` → **259 passed, 12 xfailed, 1 warning**；同进程打印 `forgepilot_eval` 来自 `…/step-24-offline/eval/forgepilot_eval/__init__.py`。259 = 主目录的 251（已含 Task 1 的 6 个下载测试）+ Task 2 新增 8 个。warning 来自已标 xfail 的 `test_end_to_end_smoke_with_fake_model` 收尾时的未处理异常。
