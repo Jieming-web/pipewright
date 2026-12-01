@@ -11,8 +11,9 @@
 - tool_tokens：本次动作的工具输出进入上下文的 token。open-athena = 下次 prompt − 本次 prompt − 本次 completion
   （含每条约 33 token 的消息包装，见 external-trajectories-premises.md 第 2 条）；只在两次请求之间全是 tool 消息且增量非负时计，
   格式错误后的步、最后一步不计。mercor 直接取 call_log 的 tool_call_output_tokens，失败调用不计。
-- tool_chars_shown / tool_chars_raw：模型看到的输出字符数（截断时为 output_head + output_tail）与 extra.raw_output 原长；
+- tool_chars_shown / tool_chars_raw：模型看到的输出字符数（截断时为 output_head + output_tail；output 为空时取 exception_info）与 extra.raw_output 原长；
   mercor 没有原文，raw 记 None。本步之后没有 tool 消息、或 mercor 失败调用时两者都为 None。
+- truncated：本步工具输出带截断标记（内容同时含 "elided_chars" 与 "Output too long."）；mercor 无标记，记 False。
 """
 import glob
 import json
@@ -38,12 +39,14 @@ def _shown(content):
         return len(content)
     if "output_head" in d:  # 截断：mini-swe-agent 只给模型看首尾
         return len(d.get("output_head") or "") + len(d.get("output_tail") or "")
-    return len(d["output"]) if isinstance(d.get("output"), str) else len(content)
+    if not isinstance(d.get("output"), str):
+        return len(content)
+    return len(d["output"]) or len(d.get("exception_info") or "")  # 输出为空时（如 30 秒超时）模型看到的是 exception_info
 
 
 def _raw(m):
     raw = (m.get("extra") or {}).get("raw_output")
-    return _shown(m.get("content") or "") if raw is None else len(raw)  # 空串是真实的空输出
+    return _shown(m.get("content") or "") if raw is None else len(raw)  # 空串计 0：空输出或超时（不含 exception_info）
 
 
 def step_series(msgs) -> list:
@@ -65,6 +68,7 @@ def step_series(msgs) -> list:
             "completion": u["completion_tokens"], "reasoning": r, "tool_tokens": tt,
             "tool_chars_shown": sum(_shown(m.get("content") or "") for m in tools) if tools else None,
             "tool_chars_raw": sum(_raw(m) for m in tools) if tools else None,
+            "truncated": any("elided_chars" in (m.get("content") or "") and "Output too long." in m["content"] for m in tools),
         })
         kept += r
     return out
@@ -89,7 +93,7 @@ def mercor_series(traj) -> list:
             "reasoning": c["completion_tokens"] - c.get("user_output_tokens", 0) - c.get("tool_call_input_tokens", 0) if ok else None,
             "tool_tokens": c.get("tool_call_output_tokens", 0) if tools else None,
             "tool_chars_shown": sum(len(m.get("content") or "") for m in tools) if tools else None,
-            "tool_chars_raw": None,
+            "tool_chars_raw": None, "truncated": False,  # Terminus 2 输出里没有截断标记
         })
     return out
 
@@ -111,7 +115,7 @@ def summarize(series_list) -> dict:
         fin = [s[-1][key] for s in ok if s and s[-1][key] is not None]
         peak = [max(col(key, s)) for s in ok if col(key, s)]
         ctx.update({f"final_{key}": _stats(fin), f"peak_{key}": _stats(peak),
-                    f"peak_{key}_over": {t: sum(p > t for p in peak) for t in (65536, 131072, 262144)}})
+                    f"peak_{key}_over": {t: sum(p > t for p in peak) for t in (65536, 131072, 262144)} if peak else None})
     return {
         "trajectories": len(ss), "requests": len(steps), "failed_calls": len(steps) - sum(map(len, ok)),
         "steps": _stats([len(s) for s in ss]), **ctx,
@@ -120,7 +124,7 @@ def summarize(series_list) -> dict:
         "tool_steps_without_tokens": sum(x["tool_tokens"] is None for x in tool),
         "tool_chars_shown": _stats(col("tool_chars_shown", tool)),
         "tool_chars_raw": _stats(col("tool_chars_raw", tool)),
-        "truncated_outputs": sum(x["tool_chars_raw"] is not None and x["tool_chars_raw"] > x["tool_chars_shown"] for x in tool),
+        "truncated_outputs": sum(x["truncated"] for x in tool),  # 按截断标记计；raw > shown 不一定是截断
     }
 
 

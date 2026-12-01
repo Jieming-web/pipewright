@@ -76,6 +76,19 @@ def test_empty_raw_output_is_zero_not_content():
     assert (s[0]["tool_chars_shown"], s[0]["tool_chars_raw"]) == (0, 0)
 
 
+def test_empty_output_with_exception_counts_exception_text():
+    exc = "An error occurred while executing the command: Command 'sleep 99' timed out after 30 seconds"
+    timeout = {"role": "tool", "content": json.dumps({"returncode": -1, "output": "", "exception_info": exc}), "extra": {"raw_output": ""}}
+    s = gr.step_series([{"role": "user", "content": "task"}, _asst(10, 1, 0), timeout, _asst(50, 1, 0)])
+    assert s[0]["tool_chars_shown"] == len(exc)  # 模型看到的是超时报错
+
+
+def test_truncation_counted_by_marker_not_raw_length():
+    # raw 比 shown 长但没有截断标记（如 3,343 vs 3,335），不算截断
+    msgs = [{"role": "user", "content": "task"}, _asst(10, 1, 0), _tool("z" * 3335, raw="z" * 3343), _asst(50, 1, 0)]
+    assert gr.summarize([gr.step_series(msgs)])["truncated_outputs"] == 0
+
+
 def test_mercor_failed_calls_excluded():
     s = gr.mercor_series(json.loads((FIX / "mercor_tiny.json").read_text()))
     assert [x["prompt"] for x in s] == [100, None, 140, 180]
@@ -102,6 +115,12 @@ def test_summarize():
     assert r["tool_chars_shown"]["n"] == 5 and r["tool_chars_shown"]["max"] == 10000
     assert r["tool_chars_raw"]["n"] == 3 and r["tool_chars_raw"]["max"] == 12345
     assert r["truncated_outputs"] == 1
+
+
+def test_peak_over_is_none_without_no_reasoning_series():
+    r = gr.summarize([gr.mercor_series(json.loads((FIX / "mercor_tiny.json").read_text()))])
+    assert r["peak_prompt_no_reasoning"] == {"n": 0}
+    assert r["peak_prompt_no_reasoning_over"] is None  # mercor 无此口径，不是 0 条
 
 
 def test_mercor_residuals():
