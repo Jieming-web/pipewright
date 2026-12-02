@@ -42,12 +42,13 @@
 
 **Files:** Create `scripts/offline-compaction/token_breakdown.py`、测试。
 **Interfaces:** `classify(command: str) -> str`（`read_file` / `search` / `run_test` / `edit` / `run_other` / `inspect_env`，复合命令按 Review Focus 1）；`phase(step_index, commands_so_far) -> str`（`reproduce` / `localize` / `modify` / `verify`，规则写进脚本 docstring）；`breakdown(series, commands) -> dict`。
-- [ ] Step 1：`classify` 表驱动测试（≥ 20 条真实命令样例，含复合命令）、阶段规则测试 → RED；Step 2：实现、真实数据；Step 3：报告一节并提交。
+- [ ] Step 1：`classify` 表驱动测试（≥ 20 条真实命令样例，含复合命令）、阶段规则测试 → RED；Step 2：实现、真实数据；Step 3：报告一节并提交。（实现与审查已完成 798a83a、aea989e；偏差待作者确认后勾选，见实现说明 Task 4）
 
 ### Task 5：去重收益与回看频率（第 4、5 项）
 
 **Files:** Create `scripts/offline-compaction/redundancy.py`、测试。
-**Interfaces:** `duplicate_outputs(steps) -> dict`（同一命令同一输出、同一文件重读且期间未修改；单靠去重可省 token）；`lookbacks(steps) -> dict`（再次读同一文件、引用此前报错字符串的步数与间隔分布）。
+**Interfaces:** `duplicate_outputs(steps) -> dict`（单靠去重可省 token）；`lookbacks(steps) -> dict`（再次读同一文件、引用此前报错字符串的步数与间隔分布）。
+**口径（2026-12-01 作者："去重要按内容 hash 判断，不能按文件路径（文件被编辑后再读，内容已经变了），请按 hash 口径统计"）**：重复 = 模型看到的工具输出文本（shown，截断时为首尾拼接）的内容 hash 与此前某步相同；可省 = 后出现的那份 token 减去引用占位的 token（占位长度写进脚本）；按 Task 4 类型分列。"同一路径、内容不同"只作参考计数，不计入可省。检验方案第 3 节"重复工具输出用引用替代"（ReFold 去重）；`lookbacks` 用来估算 read_history 会被调用多频繁（ReFold 取回），按回看间隔报，供按不同折叠位置换算。
 - [ ] Step 1：测试覆盖 Review Focus 2 → RED；Step 2：实现、真实数据；Step 3：报告一节并提交。
 
 ### Task 6：收益上限——失败中有多少与上下文过长有关（第 1 项）
@@ -60,7 +61,8 @@
 
 **Files:** Create `scripts/offline-compaction/fold_loss_eval.py`、`eval/tests/test_offline_compaction_fold_loss.py`、`eval/tests/fixtures/offline-compaction/fold_cases.jsonl`、冻结小样本 `scripts/offline-compaction/frozen/fold-loss-sample-v1.jsonl`（2026-12-01 作者："同意冻结小样本"）。
 **冻结小样本**：用固定种子从两份数据各抽一小批轨迹（规模在实现时按文件可提交定，写进实现说明），统一成每步一行（来源、轨迹 id、步号、命令、工具输出可见文本、tool_tokens、Task 4 的 `classify`/`phase` 结果）；`evaluate` 只读这个文件，输出 JSON 带该文件 sha256，比较两次结果时 sha256 不同就拒绝比较；抽取规则变了就发 v2，不改 v1。仓库公开：提交前先核对 open-athena 与 mercor 的许可证是否允许再分发摘录，不允许就只提交抽样清单（轨迹 id + 步号）与 sha256，由脚本从缓存重建。
-**Interfaces:** `fold(steps, boundary_rule) -> list[segment]`（Spine：在 Task 4 的阶段边界折叠）；`references_after(segment, later_steps) -> list[ref]`（报错字符串、路径、行号；Review Focus 3）；`evaluate(dataset, boundary_rule) -> dict`（引用率、典型例子）。CLI 接受折叠策略名，输出可与上次结果对比的 JSON。
+**检验对象（2026-12-01 作者）**：B 的阶段是从 bash 推断的，不等于 Spine 运行时由 agent 自己声明的边界；Task 7 检验的是"在这些位置折叠，后面会不会用到被折掉的内容"，不是检验 Spine 本身。折叠边界怎么取（直接用阶段边界会切得过碎，见 Task 4 实现说明）开工前由作者定。
+**Interfaces:** `fold(steps, boundary_rule) -> list[segment]`（在给定边界规则处折叠）；`references_after(segment, later_steps) -> list[ref]`（报错字符串、路径、行号；Review Focus 3）；`evaluate(dataset, boundary_rule) -> dict`（引用率、典型例子）。CLI 接受折叠策略名，输出可与上次结果对比的 JSON。
 - [ ] Step 1：fold_cases 固定用例（被折叠段的路径在后面被引用 / 未被引用 / 通用词不算）→ RED；Step 2：实现、真实数据；Step 3：报告一节 + 说明以后改折叠策略时怎样当回归跑；提交。
 
 ### Task 8：报告与建议
