@@ -55,11 +55,11 @@
 5. 计费按三项：未命中输入、命中输入、输出。评测配置的 `price` 增加命中单价，模型代理按 `cached_tokens` 分开计费与累计单题花费。
 6. 冻结配置另建 `frozen-baseline-v2.yaml`（core 版、qwen3.8-flash），v1 不改。
 
-### 待作者定（确认前须回答）
+### 参数（作者 2026-12-02："D1 用 26 万，D2、D3 按你的建议"）
 
-- **D1 上下文上限**：`contextWindow` 设 262,144（与现在、与 020 第 4 条 `CLAUDE_CODE_MAX_CONTEXT_TOKENS` 一致，变量少）还是 1,000,000（模型实际上限）。建议 262,144：open-athena 131k 组不压缩时峰值 p95 约 9.3 万、最大约 15 万，262,144 已很少触顶。
-- **D2 采样参数**：现在的 temperature 1.0 / top_p 0.95 出自 Qwen3.6 模型卡的 SWE-bench 脚注，对 qwen3.8-flash 没有出处。建议 T24-S 第 1 步查 Qwen3.8-Flash-Next 模型卡与百炼文档；有 SWE 专用值就用它，没有就沿用 1.0 / 0.95 并在报告注明"无官方出处"。
-- **D3 `maxTokens`**：沿用 8,192，还是放宽（模型上限 131,072）。建议沿用，与 020 第 4 条一致。
+- **D1 上下文上限**：`contextWindow` 与 020 第 4 条 `CLAUDE_CODE_MAX_CONTEXT_TOKENS` 都设 262,144（模型实际上限 1,000,000）。这个值在 Claude Code 中决定自动压缩何时触发；在本项目引擎中只用于判断失败是否属于上下文超长、从而不重试（`model-request-retry.ts` 第 37 行），**不截断请求**。open-athena 131k 组不压缩时峰值 p95 约 9.3 万、最大约 15 万，很少触顶。
+- **D2 采样参数**：现在的 temperature 1.0 / top_p 0.95 出自 Qwen3.6 模型卡的 SWE-bench 脚注，对 qwen3.8-flash 没有出处。T24-S 第 1 步查 Qwen3.8-Flash-Next 模型卡与百炼文档；有 SWE 专用值就用它，没有就沿用 1.0 / 0.95 并在报告注明"无官方出处"。
+- **D3 `maxTokens`**：沿用 8,192（模型上限 131,072），与 020 第 4 条一致。
 
 ## 理由
 
