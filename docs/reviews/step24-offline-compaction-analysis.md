@@ -62,3 +62,8 @@
 ### 验证
 
 - `PYTHONDONTWRITEBYTECODE=1 eval/.venv/bin/python -m pytest eval/tests -q -p no:cacheprovider -k offline_compaction` → 78 passed, 257 deselected（主会话复跑）。
+
+### Task 4 作者确认（2026-12-02 追加）
+
+- 偏差 1–4：作者 2026-12-02："确认"。上表"确认人"一栏读作作者（2026-12-02）。计划 Task 4 已勾选。
+- 仍待作者决定（不影响 Task 4 勾选）：884 条 "Previous response had warnings" 是否保留（Task 3 追加记录）；"假编辑"规则；抽查脚本是否提交；Task 7 的折叠边界（缓存模拟 `cache_sim.py` 暂用"短于 3 步的片段并入前一段"，Task 7 开工前定）。

@@ -42,7 +42,7 @@
 
 **Files:** Create `scripts/offline-compaction/token_breakdown.py`、测试。
 **Interfaces:** `classify(command: str) -> str`（`read_file` / `search` / `run_test` / `edit` / `run_other` / `inspect_env`，复合命令按 Review Focus 1）；`phase(step_index, commands_so_far) -> str`（`reproduce` / `localize` / `modify` / `verify`，规则写进脚本 docstring）；`breakdown(series, commands) -> dict`。
-- [ ] Step 1：`classify` 表驱动测试（≥ 20 条真实命令样例，含复合命令）、阶段规则测试 → RED；Step 2：实现、真实数据；Step 3：报告一节并提交。（实现与审查已完成 798a83a、aea989e；偏差待作者确认后勾选，见实现说明 Task 4）
+- [x] Step 1：`classify` 表驱动测试（≥ 20 条真实命令样例，含复合命令）、阶段规则测试 → RED；Step 2：实现、真实数据；Step 3：报告一节并提交。（实现与审查 798a83a、aea989e；`pytest eval/tests -k offline_compaction` → 78 passed；偏差 1–4 作者 2026-12-02 "确认"，见实现说明 Task 4）
 
 ### Task 5：去重收益与回看频率（第 4、5 项）
 
