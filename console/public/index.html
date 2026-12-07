@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ForgePilot Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236d72f6'/%3E%3Cpath d='M9 22l7-12 7 12' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#/fix">
+        <span class="logo"><svg viewBox="0 0 32 32"><path d="M9 22l7-12 7 12" /></svg></span>
+        <span><strong>ForgePilot</strong><small>Console</small></span>
+      </a>
+      <nav>
+        <a href="#/fix" data-nav="fix"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 00-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 005.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg>Fix a bug</a>
+        <a href="#/new" data-nav="new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New run</a>
+        <a href="#/runs" data-nav="runs"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Runs<span class="badge" id="pending-badge" hidden></span></a>
+        <a href="#/traces" data-nav="traces"><svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 4 8-10"/></svg>Eval traces</a>
+      </nav>
+      <div class="sidebar-foot" id="repo-info">Loading…</div>
+    </aside>
+    <main id="view"></main>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
